@@ -43,11 +43,7 @@ class UsageError(Exception):
 def _interventions(selector: str) -> InterventionConfig:
     if selector == "geometry":
         return InterventionConfig()
-    return InterventionConfig(
-        disable_blended_scorer=False,
-        before_blended_warmup_cycles=0,
-        adaptive_confidence_gating=False,
-    )
+    return InterventionConfig(disable_blended_scorer=False)
 
 
 def _build(env: str, size: int, seed: int, selector: str) -> CognitiveCycle:

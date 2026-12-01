@@ -274,16 +274,6 @@ class CognitiveCycle:
         self._last_efficiency_log_cycle: int = 0
         self._last_hits_at_log: int = 0
 
-        # D-158: self-calibrating confidence gating — dynamic threshold
-        self._calibration_threshold: float = 0.9  # D-158: initial value; adjusted by probes
-        self._probe_buffer: list = []  # circular buffer of (state, action, next_state) triples
-        self._calibration_probe_history: list = []  # (cycle, mean_accuracy, mean_conf, threshold) for observability
-
-        # Round 7 (NEW-10): agreement-based gating buffer
-        self._agreement_buffer: list = []  # 1.0 if blended-scorer agreed with geometry, 0.0 otherwise
-        self._last_agreement_rate: float = 1.0
-        self._geo_action_cache: Optional[int] = None  # cached geo_action for probe recording
-
         # D-165: one-shot warning that energy/memory/entropy bounds are estimated
         self._warned_estimated_bounds: bool = False
 
@@ -516,15 +506,6 @@ class CognitiveCycle:
             # Step 19: Increment cycle counter + anneal PER beta
             self.cycle_count += 1
             self._anneal_per_beta()
-
-            # D-158: self-calibrating confidence gating probe
-            if (
-                self.interventions.adaptive_confidence_gating
-                and self.interventions.calibration_probe_interval > 0
-                and self.cycle_count > 0
-                and self.cycle_count % self.interventions.calibration_probe_interval == 0
-            ):
-                self._run_calibration_probe()
 
             # Step 20: (removed) Sleep-cycle check — A-008 fix. Consolidation
             # handled by Steps 16-18 every consolidation_interval=10 cycles.
@@ -912,27 +893,6 @@ class CognitiveCycle:
             mlp_accuracy = self.gprime.get_prediction_accuracy(
                 learning_state.values, action_vec, next_state.values
             )
-            # D-158/D-167: collect probe data from ALL cycles regardless of
-            # action selector mode (was previously filtered to geometry-only,
-            # which created a sampling bias when the blended scorer was enabled).
-            # Also record agreement rate for Round 7 agreement-gating analysis.
-            geo_agreement = None
-            if self._geo_action_cache is not None:
-                geo_agreement = 1.0 if (
-                    learning_rationale.get("chosen_idx") == self._geo_action_cache
-                ) else 0.0
-            self._probe_buffer.append({
-                "state": learning_state.values.copy(),
-                "action": action_vec.copy(),
-                "next_state": next_state.values.copy(),
-                "mse_accuracy": mlp_accuracy,
-                "mc_confidence": float(corrected_conf),
-                "selector": learning_rationale.get("selector_mode", ""),
-                "geo_agreement": geo_agreement,
-            })
-            max_samples = max(self.interventions.calibration_probe_samples, 16)
-            if len(self._probe_buffer) > max_samples:
-                self._probe_buffer.pop(0)
         t4 = time.perf_counter()
         if self.interventions.enable_tspl and self.tspl_world_model_coupled:
             theta_new, _ = self.tspl.update(
@@ -1442,7 +1402,6 @@ class CognitiveCycle:
         geo_action: Optional[int] = None
         if hasattr(self.env, "agent_pos") and self.env.get_goal_position() is not None:
             geo_action, _, _ = self._select_greedy_grid_action()
-        self._geo_action_cache = geo_action  # cache for probe recording
 
         # Adaptive ε-greedy: explore less as model converges; task-lock reduces ε (P0-3)
         eps = max(0.02, 0.10 * (1.0 - self.cycle_count / 500.0))
@@ -1489,14 +1448,7 @@ class CognitiveCycle:
         # Geometry suggestion (BFS/Manhattan) is blended as an uncertainty-weighted
         # prior — strongest when G' is uncertain, fading as confidence grows.
         # NEW-05 / D-156 / D-157: skip prediction-scored loop when geometry is forced
-        should_skip_blended = (
-            self.interventions.disable_blended_scorer
-        ) or (
-            self.interventions.adaptive_confidence_gating
-            and not self.interventions.disable_blended_scorer
-            and self.interventions.before_blended_warmup_cycles > 0
-            and self.cycle_count < self.interventions.before_blended_warmup_cycles
-        )
+        should_skip_blended = self.interventions.disable_blended_scorer
         if should_skip_blended and geo_action is not None:
             # D-112/D-133 escape for plain GridWorld (no env.visited): when parked
             # on the extrinsic goal, periodically step to a legal neighbor so long
@@ -1616,82 +1568,8 @@ class CognitiveCycle:
 
         self.last_candidate_scores = scores_per_action
 
-        # D-156/D-157: adaptive confidence-gating — fall back to pure geometry when
-        # G' is uncertain, even with the blended scorer active.
-        #
-        # Round 7 (NEW-10): agreement-based gating — fall back to pure geometry when the
-        # blended scorer persistently disagrees with the geometry suggestion. This
-        # addresses the finding that one-step prediction confidence is saturated near
-        # 0.99 in GridWorld (one-step transitions are trivially predictable), so the
-        # confidence gate never fires even when chained predictions are unreliable.
-        # The agreement rate directly measures whether G' predictions are useful for
-        # action selection: if the blended scorer keeps disagreeing with the optimal
-        # geometric action, its predictions are not trustworthy.
-        if (
-            self.interventions.adaptive_confidence_gating
-            and not should_skip_blended
-            and geo_action is not None
-            and action_confidences
-        ):
-            mean_conf = float(np.mean(action_confidences))
-
-            # Round 7: record agreement with geometry and compute agreement rate
-            if self.interventions.agreement_gating:
-                agreed = (best_action == geo_action)
-                self._agreement_buffer.append(1.0 if agreed else 0.0)
-                window = max(1, self.interventions.agreement_window)
-                if len(self._agreement_buffer) > window:
-                    self._agreement_buffer.pop(0)
-                agreement_rate = float(
-                    np.mean(self._agreement_buffer)
-                ) if self._agreement_buffer else 1.0
-                self._last_agreement_rate = agreement_rate
-                persistent_disagreement = (
-                    len(self._agreement_buffer) >= window
-                    and agreement_rate < self.interventions.agreement_threshold
-                )
-            else:
-                persistent_disagreement = False
-
-            # A dependency-free discrete G' fallback intentionally reports
-            # conservative confidence.  It must not silently rewrite an
-            # explicitly enabled prediction-scored selection into geometry:
-            # that would make the selector contract depend on whether the
-            # optional pgmpy/Torch stack happened to be installed.  Keep the
-            # backend limitation visible in rationale/observability instead.
-            fallback_backend = (
-                getattr(self.gprime, "discrete_inference_backend", None)
-                == "fallback"
-            )
-            effective_threshold = self._calibration_threshold
-            if (
-                not fallback_backend
-                and (mean_conf < effective_threshold or persistent_disagreement)
-            ):
-                best_action = geo_action
-                best_score = None
-                best_components = {
-                    "distance_gain": None,
-                    "pga": None,
-                    "confidence": mean_conf,
-                    "alignment": None,
-                    "prediction_primary": False,
-                    "fact_boost": None,
-                    "adaptive_fallback": True,
-                    "mean_conf_preview": mean_conf,
-                    "agreement_rate": self._last_agreement_rate,
-                }
-                selector_mode = "adaptive_geometry_fallback"
-            else:
-                selector_mode = "prediction_scored"
-        else:
-            selector_mode = "prediction_scored"
-
-        decision_reason = (
-            "adaptive_geo_fallback"
-            if selector_mode == "adaptive_geometry_fallback"
-            else "prediction"
-        )
+        selector_mode = "prediction_scored"
+        decision_reason = "prediction"
         rationale = {
             "explored": False, "eps": float(eps),
             "goal_id": int(goal_id), "continuous": False,
@@ -2200,77 +2078,6 @@ class CognitiveCycle:
              has_agent=hasattr(env, "agent_pos"),
              has_grid=hasattr(env, "grid"))
         return 0.5
-
-    def _run_calibration_probe(self) -> None:
-        """D-158: Self-calibrating confidence gating probe.
-
-        Every `calibration_probe_interval` cycles, evaluate G' prediction
-        accuracy on recent probe data (collected from geometry-selected actions
-        to avoid self-fulfilling prophecy). Compare MC-Dropout confidence with
-        measured MSE-based accuracy and adjust the gating threshold:
-          threshold = max(min_threshold, min(max_threshold, mean_accuracy * 1.1))
-
-        The 1.1 safety margin ensures the threshold is slightly above measured
-        accuracy, so G' must prove itself before being trusted.
-        """
-        if not isinstance(self.gprime, WorldModelMLP):
-            return
-        cfg = self.interventions
-        if len(self._probe_buffer) < cfg.calibration_probe_samples:
-            return  # not enough data yet
-
-        # Use the most recent `calibration_probe_samples` entries
-        recent = self._probe_buffer[-cfg.calibration_probe_samples:]
-        accuracies = []
-        confidences = []
-        for entry in recent:
-            # Recompute MSE-based accuracy on the stored triple
-            s, a, ns = entry["state"], entry["action"], entry["next_state"]
-            acc = self.gprime.get_prediction_accuracy(s, a, ns)
-            accuracies.append(acc)
-            confidences.append(entry["mc_confidence"])
-
-        mean_acc = float(np.mean(accuracies))
-        mean_conf = float(np.mean(confidences))
-
-        # Round 7 (NEW-10): incorporate agreement rate into threshold adjustment.
-        # When the blended scorer persistently disagrees with geometry (low agreement),
-        # the one-step accuracy alone is misleading (structurally high in GridWorld).
-        # We lower the effective accuracy when G' disagrees with geometry (low agreement),
-        # making the gate more likely to fire when predictions are unreliable for navigation.
-        # This is the D-158 disagreement penalty: disagreement → lower effective accuracy → gate fires more.
-        agreements = [e.get("geo_agreement") for e in recent if e.get("geo_agreement") is not None]
-        agreement_rate = float(np.mean(agreements)) if agreements else -1.0
-        if agreement_rate >= 0:
-            disagreement_penalty = max(0, 1.0 - agreement_rate) * 0.3
-            effective_accuracy = mean_acc - disagreement_penalty
-        else:
-            effective_accuracy = mean_acc
-
-        # New threshold = measured accuracy with 10% safety margin
-        new_threshold = max(
-            cfg.calibration_min_threshold,
-            min(cfg.calibration_max_threshold, effective_accuracy * 1.1),
-        )
-        old_threshold = self._calibration_threshold
-        # Smooth the update (50% blend) to avoid oscillation
-        self._calibration_threshold = 0.5 * old_threshold + 0.5 * new_threshold
-
-        self._calibration_probe_history.append({
-            "cycle": self.cycle_count,
-            "mean_accuracy": round(mean_acc, 4),
-            "mean_confidence": round(mean_conf, 4),
-            "old_threshold": round(old_threshold, 4),
-            "new_threshold": round(self._calibration_threshold, 4),
-            "samples": len(recent),
-            "agreement_rate": round(agreement_rate, 4) if agreement_rate >= 0 else None,
-        })
-        _log(logger, "info", "cycle.calibration_probe",
-             cycle=self.cycle_count,
-             accuracy=round(mean_acc, 3),
-             confidence=round(mean_conf, 3),
-             old_gate=round(old_threshold, 3),
-             new_gate=round(self._calibration_threshold, 3))
 
     def _compute_cycle_flops(self) -> float:
         """Compute total FLOPs for current cycle (C3 fix: unified energy signal).

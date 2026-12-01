@@ -205,7 +205,7 @@ class TestCognitiveCycleCollectLogs:
         from phca.prediction.engine import PredictionEngine
 
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle._task_lock = True
         cycle.cycle_count = 400
         cycle.current_state = StateVector(
@@ -239,7 +239,7 @@ class TestCognitiveCycleCollectLogs:
         from phca.prediction.engine import PredictionEngine
 
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle._task_lock = True
         cycle.cycle_count = 400
         cycle.current_state = StateVector(
@@ -271,7 +271,7 @@ class TestCognitiveCycleCollectLogs:
     def test_prediction_path_marks_selector_mode(self):
         """Low-confidence discrete selection reports prediction_scored path."""
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle._task_lock = True
         cycle.cycle_count = 400
         cycle.current_state = StateVector(
@@ -458,7 +458,7 @@ class TestActionRationaleEnrichment:
 
     def test_discrete_prediction_rationale_fields(self):
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle.cycle_count = 400
         self._state(cycle)
         mock_rng = MagicMock()

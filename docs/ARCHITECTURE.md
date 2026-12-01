@@ -9,7 +9,8 @@ Status: describes synchronous execution at `f460c0f` and accompanying changes; v
 3. Update motivation, regulation, attention, grounding and the composition
    description; run a resource preflight check.
 4. Select an action and step the environment. The default discrete selector uses
-   geometry; the optional selector scores candidates using predictions.
+   geometry; the optional selector scores candidates using predictions without
+   an adaptive confidence or agreement fallback.
 5. Calculate prediction error and update learning and episodic memory.
 6. Check resource bounds again, run failure detection and recovery, and perform
    scheduled consolidation when permitted.

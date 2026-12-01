@@ -21,6 +21,17 @@ def test_cycle_does_not_accept_the_archived_trace_collector():
         CognitiveCycle.build_for_env(size=5, seed=42, trace_collector=object())
 
 
+@pytest.mark.parametrize("field", [
+    "adaptive_confidence_gating", "agreement_gating",
+    "before_blended_warmup_cycles", "calibration_probe_interval",
+])
+def test_retired_adaptive_gate_options_are_rejected(field):
+    with pytest.raises(TypeError):
+        InterventionConfig(**{field: False})
+    with pytest.raises(ValueError, match=field):
+        InterventionConfig.from_ablation_dict({field: False})
+
+
 def test_no_prediction_intervention():
     cycle = CognitiveCycle.build_for_env(
         size=5, seed=42, use_mlp=True, use_continuous=True,

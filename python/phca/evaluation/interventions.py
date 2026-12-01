@@ -49,7 +49,7 @@ class InterventionConfig:
     is intentional (per D-156 / D-161): the blended scorer does not outperform
     geometry at either 5×5 or 10×10 L2 causal gate after the RBTA fix.
     Set ``disable_blended_scorer=False`` to enable prediction-scored selection
-    with adaptive confidence gating and agreement-based fallback.
+    without adaptive confidence or agreement-based fallback.
     """
 
     enable_prediction: bool = True
@@ -64,15 +64,6 @@ class InterventionConfig:
     disable_task_lock: bool = False
     disable_planning_grid: bool = False
     disable_blended_scorer: bool = True
-    adaptive_confidence_gating: bool = True  # D-156: fall back to geometry when G' confidence < threshold
-    agreement_gating: bool = True            # Round 7 (NEW-10): fall back to geometry when blended scorer persistently disagrees with geometry
-    agreement_window: int = 30               # Round 7: number of recent cycles to track agreement rate
-    agreement_threshold: float = 0.3         # Round 7: minimum agreement rate below which blended scorer is overridden
-    before_blended_warmup_cycles: int = 50  # D-157: pure geometry for first N cycles before enabling blended scorer
-    calibration_probe_interval: int = 100  # D-158: cycles between self-calibration probes
-    calibration_probe_samples: int = 16    # D-158: number of (s,a,s') triples per probe
-    calibration_min_threshold: float = 0.4 # D-158: floor for adaptive threshold
-    calibration_max_threshold: float = 0.95# D-158: ceiling for adaptive threshold
     stage_order: Optional[List[str]] = None
     minimal_cycle: bool = False
     resource_policy: str = "time"  # time | energy | memory
@@ -121,8 +112,13 @@ class InterventionConfig:
     @classmethod
     def from_ablation_dict(cls, d: dict, *, causal_fair: bool = False) -> "InterventionConfig":
         """Build from experiment manifest ablation block."""
-        if any(key.startswith("confidence_gated") for key in d):
-            raise ValueError("confidence_gated options are no longer supported")
+        unsupported = (
+            "confidence_gated", "adaptive_confidence_gating", "agreement_",
+            "before_blended_warmup_cycles", "calibration_",
+        )
+        for key in d:
+            if key.startswith(unsupported):
+                raise ValueError(f"{key} is no longer supported")
         cfg = cls(
             enable_prediction=d.get("enable_prediction", True),
             enable_mdim=d.get("enable_mdim", True),
@@ -136,15 +132,6 @@ class InterventionConfig:
             disable_task_lock=d.get("disable_task_lock", False),
             disable_planning_grid=d.get("disable_planning_grid", False),
             disable_blended_scorer=d.get("disable_blended_scorer", True),
-            adaptive_confidence_gating=d.get("adaptive_confidence_gating", True),
-            agreement_gating=d.get("agreement_gating", True),
-            agreement_window=int(d.get("agreement_window", 30)),
-            agreement_threshold=float(d.get("agreement_threshold", 0.3)),
-            before_blended_warmup_cycles=int(d.get("before_blended_warmup_cycles", 50)),
-            calibration_probe_interval=int(d.get("calibration_probe_interval", 100)),
-            calibration_probe_samples=int(d.get("calibration_probe_samples", 16)),
-            calibration_min_threshold=float(d.get("calibration_min_threshold", 0.4)),
-            calibration_max_threshold=float(d.get("calibration_max_threshold", 0.95)),
             minimal_cycle=d.get("minimal_cycle", False),
             stage_order=d.get("stage_order"),
             resource_policy=d.get("resource_policy", "time"),

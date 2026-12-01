@@ -68,7 +68,6 @@ def test_blended_opt_in_uses_prediction_scored_path() -> None:
     cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
     cycle.interventions = InterventionConfig(
         disable_blended_scorer=False,
-        before_blended_warmup_cycles=0,
     )
     modes: Counter[str] = Counter()
     predict_during_select = {"n": 0}
