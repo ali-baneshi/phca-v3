@@ -1,5 +1,24 @@
 # Baseline — pre-minimization
 
+## Continuation baseline — 2026-12-01
+
+At `319341c`, the complete suite was checked without excluding the optional
+environment test files. `MUJOCO_GL=disabled PYTHONPATH=python python3 -m pytest
+-q -p no:cacheprovider --timeout=60` on Python 3.14.7 produced 491 passed and
+1 expected failure in 78.58 seconds. The same command using Python 3.12.12,
+NumPy 1.26.4 and the test dependencies produced 445 passed, 4 skipped,
+1 expected failure and 1 failure in 268.86 seconds. The failing test was
+`python/tests/test_cli.py::TestRun::test_run_is_deterministic_for_a_fixed_seed`;
+its isolated rerun also failed. Wall-clock resource checks changed selector
+modes, violations and prediction errors between runs of the same seed.
+
+Two separate `PYTHONPATH=python PHCA_LOG_LEVEL=ERROR python -m phca run
+--env grid --cycles 100 --seed 0` runs on that Python 3.12 environment took
+13.321 and 21.591 seconds. Their summaries differed in actions, goal events,
+prediction error and violations. These are observations on this machine, not
+performance guarantees. The existing gate excluded three tracked optional
+environment test files and therefore did not establish a full-suite baseline.
+
 Captured at commit `f692fac` (tag `pre-minimization`), working tree clean.
 All numbers below were produced in this environment on 2026-11-25 and are the
 reference for every "smaller/faster" claim later in the report.

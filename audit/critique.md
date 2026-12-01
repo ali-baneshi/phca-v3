@@ -1,5 +1,8 @@
 # Critique
 
+Status: historical assessment updated against `319341c` on 2026-12-01. The
+keep/attic lists are proposals, not a description of all completed removals.
+
 ## The central claim
 
 The architecture's thesis is that action selection should be driven by a learned
@@ -94,27 +97,31 @@ and a golden trace regenerated after it.
 | `learning/tspl.py` | 318 | Skill compilation used by the learn step |
 | `attention/` | 272 | Cheap, and modulates confidence |
 | `prediction/` | 190 | Prediction-error computation |
-| `asi/sanitizer.py` | 153 | Step 0 of the cycle |
-| `resilience/` (detector + fallback) | 371 | Only the symbols the cycle observes |
+| `asi/sanitizer.py`, `asi/adapter.py` | — | Input sanitization and grounding used by the cycle |
+| `resilience/` | — | The detector, recovery manager and fallback all affect cycle behavior |
+| `hpm/`, `consolidation/` | — | The current cycle uses composite bounds and episodic consolidation |
 | `evaluation/trace.py` | 132 | CLI output format |
 | new `cli.py` | ~250 | The supported surface |
 
-Sum: **~10.4k** before deduplication inside `cycle.py`. Reaching 8k requires
-extracting or deleting ~2.4k of inlined orchestration and helper flags. That is
-the realistic target; if it cannot be reached without changing behavior, the
-exception goes in `MINIMIZATION_REPORT.md`.
+The retained components exceed the target before deduplication inside
+`cycle.py`. Any further removal needs behavioral tests and an explicit account
+of which cycle behavior it changes.
 
 ### Attic
 
 `monitoring/` (15,162), `world_model/{graph,gaussian,ensemble,hybrid}`,
-`evaluation/{baselines,continual,metrics,runner,interventions*}`, `consolidation/`
-(516), `hpm/` (188), `asi/{adapter,noise_injector,grounding}`, MuJoCo/CartPole/Reacher
+`evaluation/{baselines,continual,metrics,runner,interventions*}`,
+`asi/noise_injector`, MuJoCo/CartPole/Reacher
 environments, 9 monitoring scripts, `research/`, `docs/lessons/`, `Diagrams/`,
 `experiments/`, 124 docs, unreferenced tracked logs.
 
 `evaluation/interventions.py` is a special case: `InterventionConfig` is imported by
 the cycle and by tests, so a **minimized** copy (the fields that change control flow)
 stays in `phca/config.py`; the 30-field version is attic'd.
+
+The recovery manager, HPM, grounding adapter and consolidation remain active as
+of this assessment. Quarantining them requires first removing their live cycle
+dependencies and preserving tests for the behavior that remains supported.
 
 ### Delete outright
 

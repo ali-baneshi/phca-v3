@@ -9,6 +9,7 @@ results/
 .tmp/
 .env
 *.md
+!README.md
 docs/
 research/
 experiments/

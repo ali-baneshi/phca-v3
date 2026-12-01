@@ -49,17 +49,20 @@ def _interventions(selector: str) -> InterventionConfig:
 def _build(env: str, size: int, seed: int, selector: str) -> CognitiveCycle:
     interventions = _interventions(selector)
     if env == "grid":
-        return CognitiveCycle.build_for_env(size=size, seed=seed, interventions=interventions)
-    try:
-        import gymnasium  # noqa: F401
-        import mujoco  # noqa: F401
-    except ImportError as exc:
-        raise UsageError(
-            f"env '{env}' needs the MuJoCo extra (pip install 'phca[mujoco]'): {exc}"
-        ) from exc
-    return CognitiveCycle.build_for_mujoco(
-        env_name="Pendulum-v1", seed=seed, interventions=interventions
-    )
+        cycle = CognitiveCycle.build_for_env(size=size, seed=seed, interventions=interventions)
+    else:
+        try:
+            import gymnasium  # noqa: F401
+            import mujoco  # noqa: F401
+        except ImportError as exc:
+            raise UsageError(
+                f"env '{env}' needs the MuJoCo extra (pip install 'phca[mujoco]'): {exc}"
+            ) from exc
+        cycle = CognitiveCycle.build_for_mujoco(
+            env_name="Pendulum-v1", seed=seed, interventions=interventions
+        )
+    cycle.rbta.timing_independent = True
+    return cycle
 
 
 ACTION_NAMES = {0: "N", 1: "S", 2: "E", 3: "W", 4: "STAY"}
@@ -146,12 +149,13 @@ def _emit(payload: Dict[str, Any], out: Optional[str]) -> None:
 
 
 def _print_run(result: Dict[str, Any]) -> None:
-    cfg, s, t = result["config"], result["summary"], result["timing"]
+    cfg, s = result["config"], result["summary"]
     print(
         f"phca run  env={cfg['env']} size={cfg['size']} seed={cfg['seed']} "
         f"selector={cfg['selector']} cycles={cfg['cycles']}"
     )
     print(f"  actions           {s['action_counts']}")
+    print(f"  resource policy   {cfg.get('resource_policy', 'real-time (legacy)')}")
     print(f"  selector modes    {s['selector_mode_counts']}")
     print(
         f"  first goal        cycle {s['first_goal_cycle']}"
@@ -174,14 +178,11 @@ def _print_run(result: Dict[str, Any]) -> None:
         f"  RBTA              {s['rbta_non_continue']} non-CONTINUE, "
         f"{s['violations_total']} violations"
     )
-    if t:
-        print(
-            f"  latency           mean {t['mean_latency_ms']:.2f} ms, "
-            f"p95 {t['p95_latency_ms']:.2f} ms"
-        )
 
 
 def _print_bench(result: Dict[str, Any]) -> None:
+    policy = result["config"].get("resource_policy", "real-time (legacy)")
+    print(f"resource policy: {policy}")
     print(
         f"{'size':>4} {'seed':>4} {'selector':<9} {'goals':>5} "
         f"{'mean steps':>10} {'first goal':>10} {'PE late':>8}"
@@ -232,6 +233,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "size": args.size,
             "seed": args.seed,
             "selector": args.selector,
+            "resource_policy": "timing-independent",
             "cycles": args.cycles,
             "relocate_goal_every": args.relocate_goal_every,
         },
@@ -294,6 +296,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         "command": "bench",
         "config": {
             "env": "grid",
+            "resource_policy": "timing-independent",
             "sizes": sizes,
             "seeds": seeds,
             "cycles": args.cycles,

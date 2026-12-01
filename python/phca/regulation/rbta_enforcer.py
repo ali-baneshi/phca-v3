@@ -51,6 +51,10 @@ class RBTAEnforcer:
     and aggregate sensor failure count. Phase 3.1: flat per-module checks.
     Phase 3.2+: composition tree for SEQUENCE/PARALLEL verification.
 
+    ``timing_independent`` disables wall-clock and time-derived energy checks
+    for reproducible experiments. Memory, entropy, sensor failure and the
+    world model's operation-count energy estimate remain checked.
+
     v3.0 References:
         - §2.1 Definition 2.2: Resource bounds B_X
         - §2.1 Definition 2.3: Enforcement status (Continue/Interrupt/Terminate)
@@ -67,6 +71,7 @@ class RBTAEnforcer:
         """
         self._bounds = dict(module_bounds)
         self._asi_failure_limit: int = 5  # default from v3.0 Patch B
+        self.timing_independent = False
 
     @property
     def asi_failure_limit(self) -> int:
@@ -123,7 +128,7 @@ class RBTAEnforcer:
                 _log(logger, "warning", "rbta.nan_log_value",
                      module=module_id, bound="TIME", value=runtime)
                 continue
-            if not warmup and runtime > bounds.B_time:
+            if not warmup and not self.timing_independent and runtime > bounds.B_time:
                 violations.append(ConstraintViolation(
                     module_id=module_id,
                     bound_type=BoundType.TIME.value,
@@ -151,7 +156,8 @@ class RBTAEnforcer:
                 _log(logger, "warning", "rbta.nan_log_value",
                      module=module_id, bound="ENERGY", value=energy)
                 continue
-            if not warmup and energy > bounds.B_energy:
+            if (not warmup and (not self.timing_independent or module_id == "G'")
+                    and energy > bounds.B_energy):
                 violations.append(ConstraintViolation(
                     module_id=module_id,
                     bound_type=BoundType.ENERGY.value,
@@ -264,7 +270,9 @@ class RBTAEnforcer:
         for child in children:
             if isinstance(child, dict):
                 # Nested composition tree — recurse
-                self._check_composition_tree(child, runtime_log, energy_log, violations)
+                self._check_composition_tree(
+                    child, runtime_log, energy_log, violations, warmup=warmup
+                )
                 # For the parent check, compute the child's composite time and energy
                 child_times.append(self._compute_subtree_runtime(child, runtime_log))
                 child_energies.append(self._compute_subtree_energy(child, energy_log))
@@ -297,7 +305,7 @@ class RBTAEnforcer:
             bound = tree_bounds.get("B_time", float("inf"))
             if isinstance(bound, ResourceBounds):
                 bound = bound.B_time
-            if not warmup and total_time > bound:
+            if not warmup and not self.timing_independent and total_time > bound:
                 violations.append(ConstraintViolation(
                     module_id=f"composite:{tree.get('id', op)}",
                     bound_type=BoundType.TIME.value,
@@ -308,7 +316,7 @@ class RBTAEnforcer:
             energy_bound = tree_bounds.get("B_energy", float("inf"))
             if isinstance(energy_bound, ResourceBounds):
                 energy_bound = energy_bound.B_energy
-            if not warmup and total_energy > energy_bound:
+            if not warmup and not self.timing_independent and total_energy > energy_bound:
                 violations.append(ConstraintViolation(
                     module_id=f"composite:{tree.get('id', op)}",
                     bound_type=BoundType.ENERGY.value,

@@ -29,6 +29,40 @@ def enforcer() -> RBTAEnforcer:
 class TestRBTAEnforcer:
     """Core RBTA enforcer tests."""
 
+    def test_warmup_applies_to_nested_composition_bounds(self, enforcer: RBTAEnforcer):
+        tree = {
+            "type": "SEQUENCE",
+            "children": [{
+                "type": "PARALLEL",
+                "children": ["ASI"],
+                "bounds": {"B_time": 0.001, "B_energy": 0.001},
+            }],
+        }
+        violations, action = enforcer.check_cycle(
+            runtime_log={"ASI": 1.0}, memory_log={}, energy_log={"ASI": 1.0},
+            belief_entropies={}, sensor_failure_count=0, composition_tree=tree,
+            warmup=True,
+        )
+        assert violations == []
+        assert action == EnforcerAction.CONTINUE
+
+    def test_timing_independent_policy_still_enforces_non_timing_bounds(
+        self, enforcer: RBTAEnforcer,
+    ):
+        enforcer.timing_independent = True
+        violations, _ = enforcer.check_cycle(
+            runtime_log={"ASI": 100.0}, memory_log={"WM": 100_000.0},
+            energy_log={"ASI": 100.0, "G'": 100.0}, belief_entropies={},
+            sensor_failure_count=0,
+            composition_tree={
+                "type": "SEQUENCE", "children": ["ASI"],
+                "bounds": {"B_time": 0.001, "B_energy": 0.001},
+            },
+        )
+        assert {(violation.module_id, violation.bound_type) for violation in violations} == {
+            ("WM", "MEM"), ("G'", "ENERGY"),
+        }
+
     def test_warmup_skips_time_and_energy_bounds(self, enforcer: RBTAEnforcer):
         """First-cycle startup latency is not a resource violation.
 

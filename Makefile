@@ -1,7 +1,7 @@
 # PHCA — developer entry points
 #
 #   make setup            create .venv and install the dev extra
-#   make test-all         run the full suite (no MuJoCo)
+#   make test-all         run the suite (optional dependencies are skipped if absent)
 #   make ci-local         lint + tests + causal smoke (what CI runs)
 #   make demo             the demonstration from docs/DEMO.md
 #   make bench            geometry vs learned selector, 5 and 10, 3 seeds
@@ -9,9 +9,6 @@
 SHELL := /bin/bash
 PYTHON ?= python3
 PYTEST := MUJOCO_GL=disabled PYTHONPATH=python:$$PYTHONPATH $(PYTHON) -m pytest
-FAST_IGNORES := --ignore=python/tests/test_mujoco_env.py \
-                --ignore=python/tests/test_cycle_with_mujoco.py \
-                --ignore=python/tests/test_continuous_actions.py
 # pytest-timeout is in the dev extra; omit the flag when it is not installed.
 _PYTEST_TIMEOUT := $(shell $(PYTHON) -c "import pytest_timeout" 2>/dev/null && echo "--timeout=60")
 
@@ -40,8 +37,8 @@ install-mujoco-deps:
 test-all: test-python
 
 test-python:
-	@echo "Running Python tests (no MuJoCo — fast path)..."
-	$(PYTEST) python/tests/ python/phca/ $(FAST_IGNORES) \
+	@echo "Running Python tests..."
+	$(PYTEST) \
 	    -v --tb=short --maxfail=5 $(_PYTEST_TIMEOUT)
 
 test-mujoco:
@@ -56,7 +53,7 @@ lint:
 	ruff check python/ --no-cache
 
 ci-local: lint
-	$(PYTEST) python/tests/ python/phca/ $(FAST_IGNORES) \
+	$(PYTEST) \
 	    -v --tb=short --maxfail=5 $(_PYTEST_TIMEOUT)
 	$(MAKE) causal-smoke
 

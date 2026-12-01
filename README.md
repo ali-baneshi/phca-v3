@@ -1,5 +1,11 @@
 # PHCA v3.0 — Predictive Hierarchical Cognitive Architecture
 
+> **Status: minimization in progress.** Much of this historical README describes
+> removed code. The supported CLI uses timing-independent resource checks for
+> reproducible runs: time and time-derived energy bounds are not enforced in
+> that mode. The library's default enforcer continues to check real timings.
+> Reported energy and memory are estimates, not measured physical resources.
+
 [![CI](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml)
 [![Nightly](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml)
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/)
@@ -904,7 +910,7 @@ SPDX-License-Identifier: Apache-2.0
     [docs/lessons/phca-v3-review-round8.md](docs/lessons/phca-v3-review-round8.md) for the
     full external review that caught this.
 
-Full license text and third-party dependency licenses: [docs/license.md](docs/license.md).
+Full license text and third-party dependency licenses: [LICENSE](LICENSE).
 
 ---
 

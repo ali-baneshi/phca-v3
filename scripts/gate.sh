@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Offline gate for the minimization work.
 #
-# Runs on the interpreter that has the project's runtime + test dependencies.
-# This repository is pinned to >=3.11,<3.13 but the only complete local
-# test environment is the system python (3.14), so the wheel build ignores
-# the requires-python marker. The final install check happens in Phase 6.
+# Runs on a supported interpreter with the project's runtime, test and build
+# dependencies installed. Set PYTHON to select that interpreter.
 #
 # Usage: scripts/gate.sh [--fast]
 set -euo pipefail
@@ -20,11 +18,7 @@ echo "[gate] import phca"
 
 if [ "${1:-}" != "--fast" ]; then
     echo "[gate] full test suite"
-    "$PY" -m pytest python/tests/ python/phca/ -q -p no:cacheprovider \
-        --timeout=60 \
-        --ignore=python/tests/test_mujoco_env.py \
-        --ignore=python/tests/test_cycle_with_mujoco.py \
-        --ignore=python/tests/test_continuous_actions.py
+    "$PY" -m pytest -q -p no:cacheprovider --timeout=60
 fi
 
 echo "[gate] wheel build"
@@ -36,7 +30,7 @@ mkdir -p "$WORK/src"
 git ls-files -z --cached --others --exclude-standard \
     | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
     | tar --null -T - -cf - | tar -xf - -C "$WORK/src"
-"$PY" -m pip wheel "$WORK/src" --no-deps --no-build-isolation --ignore-requires-python \
+"$PY" -m pip wheel "$WORK/src" --no-deps --no-build-isolation \
     -w "$WORK/dist" -q 2>/dev/null
 
 WHL="$(find "$WORK/dist" -name '*.whl' -print -quit)"
@@ -51,12 +45,18 @@ echo "[gate] wheel contents"
 import sys
 import zipfile
 
-names = zipfile.ZipFile(sys.argv[1]).namelist()
+wheel = zipfile.ZipFile(sys.argv[1])
+names = wheel.namelist()
 leaks = [n for n in names if "/tests/" in n or n.startswith(("attic/", "logs/", "docs/"))
          or "/monitoring/" in n]
 if leaks:
     print(f"  FAIL: {len(leaks)} unwanted entries, e.g. {leaks[:3]}", file=sys.stderr)
     sys.exit(1)
+metadata = next(name for name in names if name.endswith('.dist-info/METADATA'))
+if not wheel.read(metadata).decode('utf-8').split('\n\n', 1)[-1].strip():
+    sys.exit('  FAIL: wheel description is missing')
+if not any(name.endswith('/LICENSE') for name in names):
+    sys.exit('  FAIL: wheel license is missing')
 print(f"  ok: {len(names)} entries, no tests/attic/logs/docs/monitoring")
 PY
 

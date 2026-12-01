@@ -77,10 +77,7 @@ jobs:
         env:
           MUJOCO_GL: disabled
         run: |
-          PYTHONPATH=python:$PYTHONPATH python -m pytest python/tests/ python/phca/ \
-            --ignore=python/tests/test_mujoco_env.py \
-            --ignore=python/tests/test_cycle_with_mujoco.py \
-            --ignore=python/tests/test_continuous_actions.py \
+          PYTHONPATH=python:$PYTHONPATH python -m pytest \
             -v --tb=short --timeout=60 --maxfail=5
 
   mujoco-gate:

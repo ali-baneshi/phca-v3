@@ -19,7 +19,14 @@ back with `git mv` and re-adding its dependencies and tests.
 | Path | Why removed | Replacement | Commit |
 |---|---|---|---|
 | `python/phca/monitoring/` (164 files, 22,171 LOC incl. tests) | PyQt5 Observatory, JSONL session store, dashboards. 49% of production code; not on any cognitive code path | `CycleObserver` protocol in `phca.core.cycle` (`on_cycle(cycle, metrics)`) | `6049956` |
-| `scripts/phca_observatory.py`, `phca_observatory_supervisor.py`, `phca_multi_observatory.py`, `phca_replay.py`, `phca_query.py`, `phca_visualise.py`, `camera_probe.py`, `camera_probe_qt.py` | GUI, replay, and camera front-ends for monitoring | `phca` CLI (planned) | `6049956` |
+| `scripts/phca_observatory.py`, `phca_observatory_supervisor.py`, `phca_multi_observatory.py`, `phca_replay.py`, `phca_query.py`, `phca_visualise.py`, `camera_probe.py`, `camera_probe_qt.py` | GUI, replay, and camera front-ends for monitoring | `phca` CLI | `6049956` |
 | `scripts/nightly_stress.py`, `scripts/nightly_anomaly_gate.py` | Depend on monitoring retention/anomaly modules | Removed from `make nightly` | `6049956` |
 | `python/tests/test_observatory_export.py` | Tested GUI frame JSON serialization, not cycle behavior | — | `6049956` |
 | `python/phca/world_model/ensemble.py`, `hybrid.py`, `tests/test_ensemble.py` | Reachable only via `prediction_mode="ensemble"`/`"deep_ensemble"`; no script, experiment, or default path used them | `WorldModelMLP` (default) or `WorldModelGPrime` (`use_mlp=False`) | `37628d8` |
+| `python/phca/evaluation/continual/`, `runner.py`, `result_schema.py`, `metrics/{emergence,forgetting,interaction,phi_iq,synergy}.py` | Legacy evaluation harnesses and composite metrics | CLI runs and selector comparison | `319341c` |
+| `python/phca/evaluation/tests/{test_aggregate,test_interventions,test_metric_alignment,test_metrics}.py` | Tests of quarantined evaluation code | Still-supported intervention tests restored under `python/tests/` | `319341c` |
+| `python/benchmarks/`, `python/tests/{test_benchmark_harness,test_forgetting,test_reproduce}.py` | Script-level benchmarks and their tests | CLI run, bench and replay tests | `319341c` |
+| Additional benchmark, validation, profiling and experiment scripts under `scripts/` | Loose front ends and harnesses superseded by CLI or quarantined evaluation code | `phca run`, `phca bench`, `phca replay` | `319341c` |
+| `python/tests/test_maturation.py` (`TestTrackPhiIQHonesty`) | Test of quarantined forgetting metric | Historical test retained in attic | `319341c` (restored in this commit) |
+| `python/tests/test_static_contracts.py` (`test_benchmark_level4_calls_on_task_boundary`) | Static test of quarantined benchmark script | Historical test retained in attic | `319341c` (restored in this commit) |
+| `python/phca/core/tests/test_cycle.py` (`test_build_deep_ensemble_prediction_mode`) | Test of quarantined ensemble model | Historical test retained in attic | `37628d8` (restored in this commit) |

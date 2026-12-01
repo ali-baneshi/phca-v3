@@ -42,6 +42,7 @@ class TestRun:
         assert result["command"] == "run"
         assert result["config"]["env"] == "grid"
         assert result["config"]["cycles"] == 30
+        assert result["config"]["resource_policy"] == "timing-independent"
         summary = result["summary"]
         assert summary["cycles"] == 30
         assert sum(summary["action_counts"].values()) == 30
@@ -59,6 +60,8 @@ class TestRun:
         assert loud.returncode == 0, loud.stderr
         assert "cycles" in loud.stdout
         assert "first goal" in loud.stdout.lower()
+        assert "latency" not in loud.stdout.lower()
+        assert "timing-independent" in loud.stdout
 
         quiet = _phca("run", "--cycles", "8", "--seed", "0", "--quiet")
         assert quiet.returncode == 0, quiet.stderr
