@@ -13,7 +13,7 @@ Status: describes synchronous execution at `f460c0f` and accompanying changes; v
 5. Calculate prediction error and update learning and episodic memory.
 6. Check resource bounds again, run failure detection and recovery, and perform
    scheduled consolidation when permitted.
-7. Publish metrics and optional traces, then advance the cycle counter.
+7. Publish metrics to optional observers, then advance the cycle counter.
 
 The numbered labels in old diagrams are historical labels for substeps, not
 evidence that those labels are independent components. The CLI enables the

@@ -63,7 +63,6 @@ from phca.environments.protocol import EnvironmentProtocol, validate_environment
 from phca.asi.noise_injector import NoiseInjector
 from phca.asi.adapter import GroundingAdapter
 from phca.evaluation.interventions import DESYNC_STAGE_ORDER, InterventionConfig
-from phca.evaluation.trace import TraceCollector
 
 
 class CycleObserver(Protocol):
@@ -152,7 +151,6 @@ class CognitiveCycle:
         rbta_bounds: Optional[Dict[str, ResourceBounds]] = None,
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
-        trace_collector: Optional[TraceCollector] = None,
     ):
         self.sanitizer = sanitizer
         self.m1 = m1
@@ -175,7 +173,6 @@ class CognitiveCycle:
         self.cycle_count: int = 0
         self.observers: List[CycleObserver] = list(observers or ())
         self.interventions = interventions or InterventionConfig()
-        self.trace_collector = trace_collector
 
         self.current_state: Optional[StateVector] = None
         self.current_goal: GoalVector = GoalVector(
@@ -240,7 +237,6 @@ class CognitiveCycle:
         self._m3_replay_budget: int = 4
         self._m3_her_budget: int = 8
         self._m3_her_total: int = 0
-        self._env_goal_relocated: bool = False
         self._episode_index: int = 0
         self._at_goal_dwell: int = 0
         self._per_beta: float = PER_BETA_INIT
@@ -263,7 +259,6 @@ class CognitiveCycle:
         self._rbta_skip_feedback: bool = False
         self._rbta_skip_consolidation: bool = False
         self._rbta_action_candidate_limit: Optional[int] = None
-        self._last_step_reward: float = 0.0
 
         # World-model integrity / learning effectiveness (honesty flags)
         self.gprime_modeled_dims: int = state_dim
@@ -383,14 +378,12 @@ class CognitiveCycle:
                 time.perf_counter() - t_action
             ) * 1000
 
-            step_reward = 0.0
             t_env = time.perf_counter()
             if self._is_continuous:
                 action_vec_step = np.asarray(action, dtype=np.float32)
-                obs, step_reward, terminal, info = self.env.step(action_vec_step)
+                obs, _reward, terminal, info = self.env.step(action_vec_step)
             else:
-                obs, step_reward, terminal, info = self.env.step(action)
-            self._last_step_reward = float(step_reward)
+                obs, _reward, terminal, info = self.env.step(action)
             metrics.module_timings["env_step"] = (time.perf_counter() - t_env) * 1000
 
             # Phase C: Learning (PEU + TSPL + G'.learn + M3 + action tracking)
@@ -517,28 +510,6 @@ class CognitiveCycle:
             self.metrics_history.append(metrics)
             for observer in self.observers:
                 observer.on_cycle(self, metrics)
-            if self.trace_collector is not None:
-                self.trace_collector.record(
-                    cycle_id=self.cycle_count,
-                    action=metrics.action_taken,
-                    reward=self._last_step_reward,
-                    prediction_error=metrics.prediction_error,
-                    prediction_confidence=metrics.prediction_confidence,
-                    goal_drive=metrics.drive_id,
-                    rbta_action=metrics.rbta_action,
-                    violations=metrics.violations_count,
-                    latency_ms=metrics.latency_ms,
-                    goal_reached=metrics.goal_reached,
-                    module_timings=dict(metrics.module_timings),
-                    attention_weights=(
-                        self._attention_weights.tolist()
-                        if self.interventions.enable_attention else None
-                    ),
-                    env_goal_relocated=self._env_goal_relocated,
-                    action_rationale=self.last_action_rationale,
-                    candidate_scores=self.last_candidate_scores,
-                )
-                self._env_goal_relocated = False
             if len(self.metrics_history) > 5000:
                 self.metrics_history = self.metrics_history[-5000:]
 
@@ -2642,7 +2613,6 @@ class CognitiveCycle:
         action_b_energy: float = 10.0,
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
-        trace_collector: Optional[TraceCollector] = None,
         noise_profile: Optional[str] = None,
         noise_intensity: float = 0.1,
     ) -> CognitiveCycle:
@@ -2757,7 +2727,6 @@ class CognitiveCycle:
             state_dim=state_dim,
             observers=observers,
             interventions=iv,
-            trace_collector=trace_collector,
         )
         if noise_injector is not None:
             cycle._noise_injector = noise_injector
@@ -2776,7 +2745,6 @@ class CognitiveCycle:
         render_mode: Optional[str] = None,
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
-        trace_collector: Optional[TraceCollector] = None,
         noise_profile: Optional[str] = None,
         noise_intensity: float = 0.1,
     ) -> CognitiveCycle:
@@ -2814,7 +2782,6 @@ class CognitiveCycle:
             action_b_energy=4.0,      # Runtime-derived ACTION energy (time×50)
             observers=observers,
             interventions=interventions,
-            trace_collector=trace_collector,
             noise_profile=noise_profile,
             noise_intensity=noise_intensity,
         )
@@ -2866,7 +2833,6 @@ class CognitiveCycle:
         maze: bool = False,
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
-        trace_collector: Optional[TraceCollector] = None,
         noise_profile: Optional[str] = None,
         noise_intensity: float = 0.1,
     ) -> CognitiveCycle:
@@ -2915,7 +2881,6 @@ class CognitiveCycle:
             gprime_b_time=0.050 if use_mlp else 0.020,
             observers=observers,
             interventions=interventions,
-            trace_collector=trace_collector,
             noise_profile=noise_profile,
             noise_intensity=noise_intensity,
         )

@@ -10,6 +10,7 @@ Status: describes decisions governing `1e751c8` and accompanying changes; verifi
 - Cycle execution is synchronous; the experimental async path is quarantined.
 - The separate opt-in confidence-gated selector is quarantined; the CLI retains
   geometry and experimental prediction-scored selection.
+- The unused trace collector is quarantined; cycle observers receive metrics.
 - CLI runs use timing-independent resource checks and disclose that omission.
 - Results count attempts and distinguish unsuccessful or incomplete attempts.
 - Removed code and its exclusive tests are quarantined in `attic/`.

@@ -4,7 +4,6 @@ import pytest
 
 from phca.core.cycle import CognitiveCycle
 from phca.evaluation.interventions import InterventionConfig
-from phca.evaluation.trace import TraceCollector
 
 
 def test_confidence_gated_selector_is_not_a_supported_intervention():
@@ -17,16 +16,19 @@ def test_retired_confidence_gate_config_is_not_silently_ignored():
         InterventionConfig.from_ablation_dict({"confidence_gated_selector": True})
 
 
+def test_cycle_does_not_accept_the_archived_trace_collector():
+    with pytest.raises(TypeError):
+        CognitiveCycle.build_for_env(size=5, seed=42, trace_collector=object())
+
+
 def test_no_prediction_intervention():
-    trace = TraceCollector()
     cycle = CognitiveCycle.build_for_env(
         size=5, seed=42, use_mlp=True, use_continuous=True,
         interventions=InterventionConfig.no_prediction(),
-        trace_collector=trace,
     )
     for _ in range(20):
         cycle.step()
-    assert len(trace) == 20
+    assert len(cycle.metrics_history) == 20
 
 
 def test_minimal_cycle_intervention():
