@@ -1,5 +1,7 @@
 # Claims vs code
 
+Status: historical spot-check at `f692fac` and `b5b9e25`, verified before minimization; source artifacts now live under `attic/`.
+
 Spot-checked claims only. "Verified" means a test, a measurement, or a call site
 in this repository supports it. Numbers in `DECISIONS.md` were not re-run.
 
@@ -12,7 +14,7 @@ in this repository supports it. Numbers in `DECISIONS.md` were not re-run.
 | Cycle latency ~10–17 ms (MLP) | `docs/limitations.md` | **Verified for MLP** | Measured 5×5 steady state: MLP 11.2 ms mean; graph (default) 4.8 ms mean. First graph cycle 1.6-2.8 s, caused by pgmpy/torch import |
 | Default GridWorld goal-reaching is a meaningful benchmark | README tables | **Contradicted** | 5×5, 200 cycles: goal reached on 196/194/192 cycles (seeds 0-2). Start-goal Manhattan distance is 2-4; the goal is hit at cycle 1-3 and the agent then stays on it. Identical for graph and MLP models |
 | Learning metrics (PE, confidence) on the default path are reproducible | implied by all tables | **Contradicted** | They change depending on whether undeclared `pgmpy` is installed (see `architecture.md`) |
-| Continual learning fails the `<5%` forgetting gate at 37.83% | README, `docs/limitations.md` | **Unverified here** | Referenced run artifacts exist in `logs/`; not re-executed |
+| Continual learning fails the `<5%` forgetting gate at 37.83% | README, `docs/limitations.md` | **Unverified here** | Historical run artifacts exist in `attic/logs/`; not re-executed |
 | Single-agent only | `docs/limitations.md` | **Contradicted** | `monitoring/multi_agent.py` and multi-agent session replay exist |
 | Multi-agent coordination unsupported | `docs/limitations.md` | **Verified for the cycle** | The cycle has no shared-memory API; monitoring only records multiple independent sessions |
 | M5 procedural memory not implemented | `docs/limitations.md` | **Contradicted by docstring** | `core/cycle.py` header claims "Phase 4: ... M5 procedural memory"; no M5 module exists, so the limitation is right and the header is wrong |

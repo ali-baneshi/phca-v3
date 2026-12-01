@@ -1,5 +1,7 @@
 # Documentation drift
 
+Status: historical audit of `f692fac`, recorded before minimization; referenced documents may now be archived.
+
 ## Tier violations
 
 `docs/DOCUMENTATION_MAP.md` declares `logs/` artifacts and `DECISIONS.md` as the

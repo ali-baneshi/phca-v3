@@ -32,4 +32,5 @@ back with `git mv` and re-adding its dependencies and tests.
 | `python/phca/core/tests/test_cycle.py` (`test_build_deep_ensemble_prediction_mode`) | Test of quarantined ensemble model | Historical test retained in attic | `37628d8` (restored in this commit) |
 | `python/phca/environments/{bandit_env,eval_protocol,slow_wrapper}.py`, `python/phca/memory/migrations/` | Unused outside historical harnesses and tests | GridWorld and its environment protocol | `779a367` |
 | `python/tests/test_environment_protocol.py` | Original contract test includes quarantined environments | GridWorld and general contract checks remain active | `779a367` |
-| `docs/`, original `DECISIONS.md`, `DOCUMENTATION_MAP.md`, and historical root status/specification documents | Superseded documentation describes removed systems and inconsistent claims | Current README and `docs/` | pending ledger update |
+| `docs/`, original `DECISIONS.md`, `DOCUMENTATION_MAP.md`, and historical root status/specification documents | Superseded documentation describes removed systems and inconsistent claims | Current README and `docs/` | `ca998a8` |
+| `logs/`, `results/`, `experiments/`, `research/`, `Diagrams/` | Tracked historical outputs and materials not needed by supported paths; ignored local logs are untouched | Reproducible CLI output and current documentation | pending ledger update |

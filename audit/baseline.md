@@ -1,5 +1,7 @@
 # Baseline — pre-minimization
 
+Status: historical measurements at `f692fac`, with continuation measurements at `319341c`; recorded 2026-12-01.
+
 ## Continuation baseline — 2026-12-01
 
 At `319341c`, the complete suite was checked without excluding the optional

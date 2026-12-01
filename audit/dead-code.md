@@ -1,5 +1,7 @@
 # Dead and rarely-reached code
 
+Status: historical inventory at `f692fac` and `b5b9e25`, recorded before minimization; paths may now be archived.
+
 ## Zero production fan-in
 
 Modules imported by nothing outside tests:
