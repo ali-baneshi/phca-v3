@@ -38,7 +38,7 @@ def _result(tmp_path: Path, name: str = "r.json") -> dict:
 class TestRun:
     def test_run_writes_result_with_documented_schema(self, tmp_path: Path) -> None:
         result = _result(tmp_path)
-        assert result["schema"] == "phca.result.v1"
+        assert result["schema"] == "phca.result.v2"
         assert result["command"] == "run"
         assert result["config"]["env"] == "grid"
         assert result["config"]["cycles"] == 30
@@ -54,6 +54,26 @@ class TestRun:
         second = _result(tmp_path, "b.json")
         assert first["summary"] == second["summary"]
         assert first["config"] == second["config"]
+
+    def test_reentering_one_goal_does_not_count_as_another_attempt(self, monkeypatch) -> None:
+        from types import SimpleNamespace
+
+        from phca import cli
+
+        class FakeCycle:
+            def __init__(self):
+                self.env = SimpleNamespace(goal_pos=(1, 1))
+                self.last_action_rationale = {"selector_mode": "test"}
+                self.states = iter([True, False, True, False])
+
+            def step(self):
+                return SimpleNamespace(goal_reached=next(self.states))
+
+        monkeypatch.setattr(cli, "_build", lambda *args: FakeCycle())
+        _, _, latencies, attempts = cli._run_cycles("grid", 5, 0, "geometry", 4, 0)
+        assert latencies == [1]
+        assert len(attempts) == 1
+        assert attempts[0]["status"] == "success"
 
     def test_run_prints_a_human_summary_unless_quiet(self) -> None:
         loud = _phca("run", "--cycles", "8", "--seed", "0")
@@ -135,6 +155,9 @@ class TestBench:
             assert row["size"] == 5
             assert row["goal_events"] >= 1
             assert row["mean_goal_latency"] is not None
+            assert row["attempts_total"] == 4
+            assert row["successes"] + row["timeouts"] + row["censored"] == 4
+        assert rows[0]["attempt_goals"] == rows[1]["attempt_goals"]
 
     def test_bench_prints_a_table_unless_quiet(self) -> None:
         proc = _phca("bench", "--sizes", "5", "--seeds", "0", "--cycles", "30",
@@ -163,6 +186,24 @@ class TestReplay:
         proc = _phca("replay", "--session", str(bad))
         assert proc.returncode == 2
         assert "json" in proc.stderr.lower()
+
+    @pytest.mark.parametrize("payload", [[], {"schema": "phca.result.v2", "command": "run"},
+                                         {"schema": "phca.result.v2", "value": float("nan")}])
+    def test_invalid_session_structure_exits_2(self, tmp_path: Path, payload) -> None:
+        path = tmp_path / "invalid.json"
+        path.write_text(json.dumps(payload))
+        proc = _phca("replay", "--session", str(path))
+        assert proc.returncode == 2
+        assert "unexpected failure" not in proc.stderr
+
+    def test_legacy_result_is_labeled(self, tmp_path: Path) -> None:
+        path = tmp_path / "legacy.json"
+        result = _result(tmp_path)
+        result["schema"] = "phca.result.v1"
+        path.write_text(json.dumps(result))
+        proc = _phca("replay", "--session", str(path))
+        assert proc.returncode == 0, proc.stderr
+        assert "legacy" in proc.stdout.lower()
 
 
 def test_cli_import_loads_no_gui_or_graph_stack() -> None:

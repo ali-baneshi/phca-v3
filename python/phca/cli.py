@@ -13,7 +13,10 @@ Exit codes: 0 success, 1 unexpected failure, 2 invalid usage, 3 missing extra.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+import math
 import statistics
 import sys
 from pathlib import Path
@@ -22,7 +25,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from phca.core.cycle import CognitiveCycle
 from phca.evaluation.interventions import InterventionConfig
 
-SCHEMA = "phca.result.v1"
+SCHEMA = "phca.result.v2"
+LEGACY_SCHEMA = "phca.result.v1"
 GRID_SIZES = (5, 10, 20)
 SELECTORS = ("geometry", "learned")
 
@@ -75,35 +79,45 @@ def _run_cycles(
     selector: str,
     cycles: int,
     relocate_goal_every: int,
-) -> Tuple[CognitiveCycle, List[Any], List[int]]:
+) -> Tuple[CognitiveCycle, List[Any], List[int], List[Dict[str, Any]]]:
     cycle = _build(env, size, seed, selector)
     history: List[Any] = []
     latencies: List[int] = []
-    steps_since_goal = 0
-    on_goal = False
+    attempts: List[Dict[str, Any]] = []
+    attempt_start = 1
+    arrival: Optional[int] = None
+    goal = getattr(cycle.env, "goal_pos", None)
     for index in range(1, cycles + 1):
         metrics = cycle.step()
         metrics.selector_mode = str(
             cycle.last_action_rationale.get("selector_mode") or "unknown"
         )
-        steps_since_goal += 1
         metrics.goal_events = 0
-        # Edge-triggered: a goal event is arriving at the goal, not every cycle
-        # spent standing on it.
-        if metrics.goal_reached and not on_goal:
+        if metrics.goal_reached and arrival is None:
             metrics.goal_events = 1
-            latencies.append(steps_since_goal)
-            steps_since_goal = 0
-        on_goal = bool(metrics.goal_reached)
+            arrival = index - attempt_start + 1
+            latencies.append(arrival)
         history.append(metrics)
-        if relocate_goal_every and index % relocate_goal_every == 0:
-            if hasattr(cycle.env, "relocate_goal"):
+        complete = bool(relocate_goal_every and index % relocate_goal_every == 0)
+        if complete or index == cycles:
+            attempts.append({
+                "goal": list(goal) if goal is not None else None,
+                "cycles": index - attempt_start + 1,
+                "status": "success" if arrival is not None else "timeout" if complete else "censored",
+                "arrival_cycle": arrival,
+            })
+            if complete and index < cycles and hasattr(cycle.env, "relocate_goal"):
+                cycle.env.reset()
                 cycle.env.relocate_goal()
-                on_goal = False
-    return cycle, history, latencies
+                goal = cycle.env.goal_pos
+            attempt_start = index + 1
+            arrival = None
+    return cycle, history, latencies, attempts
 
 
-def _summarize(history: Sequence[Any], latencies: Sequence[int]) -> Dict[str, Any]:
+def _summarize(
+    history: Sequence[Any], latencies: Sequence[int], attempts: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
     actions: Dict[str, int] = {}
     modes: Dict[str, int] = {}
     for m in history:
@@ -124,6 +138,7 @@ def _summarize(history: Sequence[Any], latencies: Sequence[int]) -> Dict[str, An
         "goal_events": len(latencies),
         "first_goal_cycle": first_goal,
         "goal_latencies": list(latencies),
+        "attempts": list(attempts),
         "prediction_error_early": round(statistics.fmean(errors[:window]), 6),
         "prediction_error_late": round(statistics.fmean(errors[-window:]), 6),
     }
@@ -165,11 +180,15 @@ def _print_run(result: Dict[str, Any]) -> None:
     if s["goal_latencies"]:
         lat = s["goal_latencies"]
         print(
-            f"  goals             {len(lat)} reached, "
-            f"mean {statistics.fmean(lat):.1f} cycles/goal, latencies {lat[:8]}"
+            f"  successes         {len(lat)} attempts, "
+            f"mean arrival {statistics.fmean(lat):.1f} cycles among successes, {lat[:8]}"
         )
     else:
-        print("  goals             0 reached")
+        print("  successes         0 attempts")
+    if "attempts" in s:
+        statuses = [attempt["status"] for attempt in s["attempts"]]
+        print(f"  attempts          {len(statuses)} total, {statuses.count('timeout')} timed out, "
+              f"{statuses.count('censored')} incomplete")
     print(
         f"  prediction error  {s['prediction_error_early']:.3f} -> "
         f"{s['prediction_error_late']:.3f} (early -> late)"
@@ -185,7 +204,7 @@ def _print_bench(result: Dict[str, Any]) -> None:
     print(f"resource policy: {policy}")
     print(
         f"{'size':>4} {'seed':>4} {'selector':<9} {'goals':>5} "
-        f"{'mean steps':>10} {'first goal':>10} {'PE late':>8}"
+        f"{'mean success':>12} {'first goal':>10} {'PE late':>8}"
     )
     for row in result["rows"]:
         mean = row["mean_goal_latency"]
@@ -200,9 +219,11 @@ def _print_bench(result: Dict[str, Any]) -> None:
     print()
     for agg in result["aggregate"]:
         mean = agg["mean_goal_latency"]
+        attempts = agg.get("attempts_total")
+        total = f"/{attempts} attempts" if attempts is not None else " events (legacy)"
         print(
-            f"{agg['selector']:<9} size {agg['size']:>2}: goals {agg['goal_events']}, "
-            f"mean steps/goal {(f'{mean:.2f}' if mean is not None else 'n/a')}"
+            f"{agg['selector']:<9} size {agg['size']:>2}: successes {agg['goal_events']}{total}, "
+            f"mean arrival among successes {(f'{mean:.2f}' if mean is not None else 'n/a')}"
         )
 
 
@@ -221,7 +242,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise UsageError("--cycles must be at least 1")
     if args.relocate_goal_every < 0:
         raise UsageError("--relocate-goal-every must be >= 0")
-    _, history, latencies = _run_cycles(
+    _, history, latencies, attempts = _run_cycles(
         args.env, args.size, args.seed, args.selector,
         args.cycles, args.relocate_goal_every,
     )
@@ -237,7 +258,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "cycles": args.cycles,
             "relocate_goal_every": args.relocate_goal_every,
         },
-        "summary": _summarize(history, latencies),
+        "summary": _summarize(history, latencies, attempts),
         "timing": _timing(history),
     }
     _emit(result, args.out)
@@ -249,6 +270,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_bench(args: argparse.Namespace) -> int:
     if args.cycles < 1:
         raise UsageError("--cycles must be at least 1")
+    if args.relocate_goal_every < 0:
+        raise UsageError("--relocate-goal-every must be >= 0")
     sizes = _parse_int_list(args.sizes, "--sizes")
     for size in sizes:
         if size not in GRID_SIZES:
@@ -257,21 +280,31 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
     rows = []
     pooled: Dict[Tuple[int, str], List[int]] = {}
+    attempts_by_group: Dict[Tuple[int, str], int] = {}
     for size in sizes:
         for seed in seeds:
             for selector in SELECTORS:
-                _, history, latencies = _run_cycles(
+                _, history, latencies, attempts = _run_cycles(
                     "grid", size, seed, selector, args.cycles,
                     args.relocate_goal_every,
                 )
-                summary = _summarize(history, latencies)
+                summary = _summarize(history, latencies, attempts)
                 pooled.setdefault((size, selector), []).extend(latencies)
+                attempts_by_group[(size, selector)] = (
+                    attempts_by_group.get((size, selector), 0) + len(attempts)
+                )
                 rows.append({
                     "size": size,
                     "seed": seed,
                     "selector": selector,
                     "cycles": summary["cycles"],
                     "goal_events": len(latencies),
+                    "attempts_total": len(attempts),
+                    "successes": sum(attempt["status"] == "success" for attempt in attempts),
+                    "timeouts": sum(attempt["status"] == "timeout" for attempt in attempts),
+                    "censored": sum(attempt["status"] == "censored" for attempt in attempts),
+                    "attempt_goals": [attempt["goal"] for attempt in attempts],
+                    "attempts": attempts,
                     "mean_goal_latency": (
                         round(statistics.fmean(latencies), 3) if latencies else None
                     ),
@@ -286,6 +319,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             "selector": selector,
             "seeds": len(seeds),
             "goal_events": len(lats),
+            "attempts_total": attempts_by_group[(size, selector)],
             "mean_goal_latency": round(statistics.fmean(lats), 3) if lats else None,
         }
         for (size, selector), lats in pooled.items()
@@ -317,21 +351,49 @@ def cmd_replay(args: argparse.Namespace) -> int:
         raise UsageError(f"session file not found: {path}")
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise UsageError(f"session file is not valid json: {exc}") from exc
-    if payload.get("schema") != SCHEMA:
+    if not isinstance(payload, dict):
+        raise UsageError("session must be a JSON object")
+    if payload.get("schema") not in (SCHEMA, LEGACY_SCHEMA):
         raise UsageError(
-            f"unexpected schema {payload.get('schema')!r}; expected {SCHEMA!r}"
+            f"unexpected schema {payload.get('schema')!r}; expected {SCHEMA!r} or {LEGACY_SCHEMA!r}"
         )
+
+    def validate_finite(value: Any) -> None:
+        if isinstance(value, float) and not math.isfinite(value):
+            raise UsageError("session contains a non-finite number")
+        if isinstance(value, dict):
+            for item in value.values():
+                validate_finite(item)
+        elif isinstance(value, list):
+            for item in value:
+                validate_finite(item)
+
+    validate_finite(payload)
     command = payload.get("command")
-    print(f"session   {path}  ({command}, {payload['schema']})")
-    if command == "run":
-        _print_run(payload)
-        return EXIT_OK
-    if command == "bench":
-        _print_bench(payload)
-        return EXIT_OK
-    raise UsageError(f"cannot replay a result of command {command!r}")
+    if command not in ("run", "bench"):
+        raise UsageError(f"cannot replay a result of command {command!r}")
+    if not isinstance(payload.get("config"), dict):
+        raise UsageError("session config must be an object")
+    if command == "run" and not isinstance(payload.get("summary"), dict):
+        raise UsageError("run session summary must be an object")
+    if command == "bench" and not all(isinstance(payload.get(key), list)
+                                       for key in ("rows", "aggregate")):
+        raise UsageError("bench session rows and aggregate must be arrays")
+    rendered = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(rendered):
+            if command == "run":
+                _print_run(payload)
+            else:
+                _print_bench(payload)
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+        raise UsageError(f"invalid {command} session: {exc}") from exc
+    legacy = ", legacy goal-event semantics" if payload["schema"] == LEGACY_SCHEMA else ""
+    print(f"session   {path}  ({command}, {payload['schema']}{legacy})")
+    print(rendered.getvalue(), end="")
+    return EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:

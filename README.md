@@ -7,6 +7,10 @@
 > Reported energy and memory are estimates, not measured physical resources.
 > Passing `obstacles=[]` to GridWorld explicitly selects a wall-free layout;
 > `obstacles=None` selects the generated layout.
+> CLI result schema `phca.result.v2` counts at most one arrival per attempt;
+> timed-out and incomplete attempts are reported separately. With goal
+> relocation, each attempt starts from the same initial position. Replay accepts
+> v1 files with a warning because their goal-event counts have different meaning.
 
 [![CI](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml)
 [![Nightly](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml)
