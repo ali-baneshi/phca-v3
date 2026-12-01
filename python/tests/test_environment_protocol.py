@@ -1,25 +1,16 @@
-"""Runtime contract tests for bundled PHCA environments."""
+"""Runtime contract tests for the supported GridWorld environment."""
 
 import numpy as np
 import pytest
 
 from phca.config import DiscreteSpace
 from phca.core.cycle import CognitiveCycle
-from phca.environments.bandit_env import BanditEnv
 from phca.environments.grid_world import GridWorld
 from phca.environments.protocol import validate_environment
-from phca.environments.slow_wrapper import SlowWrapper
 
 
-@pytest.mark.parametrize(
-    "env",
-    [
-        GridWorld(size=5, seed=42),
-        BanditEnv(seed=42),
-        SlowWrapper(GridWorld(size=5, seed=42), probability=0.0),
-    ],
-)
-def test_bundled_environment_contracts(env):
+def test_bundled_environment_contracts():
+    env = GridWorld(size=5, seed=42)
     action_space = validate_environment(env)
     assert action_space is not None
     assert env.get_state_dim() == len(env.get_observation())

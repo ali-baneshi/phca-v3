@@ -11,6 +11,8 @@
 > timed-out and incomplete attempts are reported separately. With goal
 > relocation, each attempt starts from the same initial position. Replay accepts
 > v1 files with a warning because their goal-event counts have different meaning.
+> The bandit environment, slow wrapper, unused evaluation protocol, and memory
+> migration placeholder are quarantined in `attic/`.
 
 [![CI](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml)
 [![Nightly](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml)
