@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import copy
-import threading
-import time
 
 from unittest.mock import MagicMock, patch
 
@@ -67,7 +65,7 @@ class TestCognitiveCycleStep:
         cycle.step()
         assert cycle.cycle_count == 1
 
-    def test_async_learning_uses_action_time_state_snapshot(self):
+    def test_learning_uses_action_time_state_snapshot(self):
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
         perception_metrics = CycleMetrics(cycle_id=0)
         cycle._run_perception_cycle(perception_metrics)
@@ -96,31 +94,6 @@ class TestCognitiveCycleStep:
             state_before.values,
         )
 
-    def test_async_queue_miss_does_not_create_synthetic_cycle(self):
-        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
-        worker = threading.Thread(target=cycle._learning_loop)
-        worker.start()
-        time.sleep(0.15)
-        cycle._stop_event.set()
-        worker.join(timeout=1.0)
-
-        assert not worker.is_alive()
-        assert cycle.cycle_count == 0
-        assert cycle.metrics_history == []
-
-    def test_async_run_completes_exact_requested_cycle_count(self):
-        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
-        cycle._async_mode = True
-
-        result = cycle.run(5)
-
-        assert result["total_cycles"] == 5
-        assert cycle.cycle_count == 5
-        assert cycle._action_thread is not None
-        assert not cycle._action_thread.is_alive()
-        assert cycle._learning_thread is not None
-        assert not cycle._learning_thread.is_alive()
-
     def test_single_step_populates_metrics(self):
         """Step metrics should have all fields populated."""
         cycle = CognitiveCycle.build_for_env(size=5, seed=42)
@@ -142,6 +115,12 @@ class TestCognitiveCycleStep:
 
 class TestCognitiveCycleRun:
     """Tests for multi-cycle run()."""
+
+    def test_run_is_synchronous_and_async_entry_points_are_absent(self):
+        cycle = CognitiveCycle.build_for_env(size=5, seed=42)
+        assert not hasattr(cycle, "start_async")
+        assert not hasattr(cycle, "stop_async")
+        assert cycle.run(n_cycles=3)["total_cycles"] == 3
 
     def test_run_10_cycles(self):
         """Run 10 cycles should complete with valid summary."""
