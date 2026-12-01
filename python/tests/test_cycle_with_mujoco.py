@@ -121,17 +121,6 @@ def test_goal_position_fallback():
         assert gain == 0.5, f"Action {action_idx}: expected 0.5, got {gain}"
 
 
-def test_single_cycle_continuous_gprime():
-    """Cognitive cycle with continuous Gaussian G' completes."""
-    cycle = CognitiveCycle.build_for_mujoco(
-        "InvertedPendulum-v5", seed=42, use_mlp=False, use_continuous=True,
-    )
-    metrics = cycle.step()
-    assert metrics.cycle_id == 0
-    assert metrics.latency_ms > 0
-    assert np.isfinite(metrics.prediction_error)
-
-
 def test_episode_reset_handling():
     """Cycle handles terminal states and resets correctly."""
     cycle = CognitiveCycle.build_for_mujoco(

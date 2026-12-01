@@ -22,8 +22,6 @@ def test_default_intervention_disables_blended_scorer() -> None:
 def test_default_world_model_is_mlp_and_learns() -> None:
     """The default G' is the pure-numpy MLP, and it reduces prediction error.
 
-    The discrete graph model is opt-in (use_mlp=False); it models only ~12%
-    of GridWorld state dims and its prediction error barely moves.
     """
     cycle = CognitiveCycle.build_for_env(size=5, seed=0)
     assert type(cycle.gprime).__name__ == "WorldModelMLP"
@@ -34,7 +32,7 @@ def test_default_world_model_is_mlp_and_learns() -> None:
 
 
 def test_default_gridworld_selector_is_pure_geometry() -> None:
-    cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=False)
+    cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
     modes: Counter[str] = Counter()
     predict_during_select = {"n": 0}
     selecting = {"on": False}
@@ -67,7 +65,7 @@ def test_default_gridworld_selector_is_pure_geometry() -> None:
 
 
 def test_blended_opt_in_uses_prediction_scored_path() -> None:
-    cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=False)
+    cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
     cycle.interventions = InterventionConfig(
         disable_blended_scorer=False,
         before_blended_warmup_cycles=0,
@@ -105,7 +103,7 @@ def test_blended_opt_in_uses_prediction_scored_path() -> None:
 
 def test_geometry_default_goal_rate_invariant_to_learning() -> None:
     def goal_frac(*, learn: bool) -> float:
-        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=False)
+        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
         cycle.interventions = InterventionConfig(
             enable_gprime_learn=learn,
             enable_tspl=learn,
@@ -117,18 +115,6 @@ def test_geometry_default_goal_rate_invariant_to_learning() -> None:
         return hits / n
 
     assert goal_frac(learn=True) == goal_frac(learn=False)
-
-
-def test_discrete_gprime_lacks_tspl_and_m3_replay_hooks() -> None:
-    cycle = CognitiveCycle.build_for_env(size=10, seed=0, use_mlp=False)
-    assert type(cycle.gprime).__name__ == "WorldModelGPrime"
-    assert not hasattr(cycle.gprime, "set_tspl_bias")
-    assert not hasattr(cycle.gprime, "learn_m3_episodes")
-    assert cycle.env.get_state_dim() > 10
-    assert cycle.tspl_world_model_coupled is False
-    assert cycle.m3_gprime_replay_effective is False
-    assert cycle.gprime_coverage_ratio < 0.25
-    assert cycle.gprime_modeled_dims == 10
 
 
 def test_mlp_gprime_has_tspl_and_m3_replay_hooks() -> None:
@@ -153,7 +139,7 @@ def test_asi_sensor_failure_enters_stale_safe_mode() -> None:
     from phca.config import ASIStatus
     from phca.core.cycle import ASI_STALE_SAFE_THRESHOLD
 
-    cycle = CognitiveCycle.build_for_env(size=5, seed=1, use_mlp=False)
+    cycle = CognitiveCycle.build_for_env(size=5, seed=1, use_mlp=True)
     cycle.step()
     orig = cycle.sanitizer.sanitize
 

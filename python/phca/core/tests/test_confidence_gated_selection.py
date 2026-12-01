@@ -30,7 +30,7 @@ def _gated_cycle(**kwargs) -> CognitiveCycle:
     return CognitiveCycle.build_for_env(
         size=5,
         seed=42,
-        use_mlp=False,
+        use_mlp=True,
         interventions=InterventionConfig(**options),
     )
 
@@ -169,7 +169,7 @@ def test_integration_observer_records_selector_rationale() -> None:
     cycle = CognitiveCycle.build_for_env(
         size=5,
         seed=42,
-        use_mlp=False,
+        use_mlp=True,
         observers=[recorder],
         interventions=InterventionConfig(
             confidence_gated_selector=True,

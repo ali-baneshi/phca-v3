@@ -8,7 +8,7 @@ from phca.evaluation.trace import TraceCollector
 def test_no_prediction_intervention():
     trace = TraceCollector()
     cycle = CognitiveCycle.build_for_env(
-        size=5, seed=42, use_mlp=False, use_continuous=True,
+        size=5, seed=42, use_mlp=True, use_continuous=True,
         interventions=InterventionConfig.no_prediction(),
         trace_collector=trace,
     )
@@ -32,7 +32,7 @@ def test_causal_fairness_disables_heuristics():
     assert config.disable_task_lock is True
     assert config.disable_planning_grid is True
     cycle = CognitiveCycle.build_for_env(
-        size=5, seed=42, use_mlp=False,
+        size=5, seed=42, use_mlp=True,
         interventions=config,
     )
     assert cycle._task_lock is False

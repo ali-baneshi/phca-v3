@@ -18,7 +18,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, Sequence, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 import numpy as np
 
@@ -52,9 +52,6 @@ from phca.world_model.mlp import (
     grid_scale,
     scaled_time_bound,
 )
-
-if TYPE_CHECKING:
-    from phca.world_model.graph import WorldModelGPrime
 
 from phca.prediction.engine import PredictionEngine
 from phca.prediction.error_unit import PredictionErrorUnit
@@ -95,8 +92,6 @@ ENERGY_NORM_FLOPS = 60_000_000.0
 STEADY_STATE_GPRIME_ERROR_THRESHOLD = 1.5
 STEADY_STATE_GPRIME_SKIP_MOD = 2
 # Discrete pgmpy G' only models the first N state dims (capacity/perf tradeoff).
-DISCRETE_GRAPH_MAX_DIMS = 10
-GPRIME_COVERAGE_WARN_THRESHOLD = 0.25
 # Consecutive ASI SENSOR_FAILURE cycles before forcing neutral action.
 ASI_STALE_SAFE_THRESHOLD = 3
 
@@ -149,7 +144,7 @@ class CognitiveCycle:
         sanitizer: ASISanitizer,
         m1: M1SensoryBuffer,
         m2: M2WorkingMemory,
-        gprime: "WorldModelGPrime | WorldModelMLP",
+        gprime: WorldModelMLP,
         engine: PredictionEngine,
         peu: PredictionErrorUnit,
         tspl: TSPL,
@@ -292,7 +287,6 @@ class CognitiveCycle:
         # World-model integrity / learning effectiveness (honesty flags)
         self.gprime_modeled_dims: int = state_dim
         self.gprime_coverage_ratio: float = 1.0
-        self._gprime_coverage_warned: bool = False
         self.tspl_world_model_coupled: bool = hasattr(gprime, "set_tspl_bias")
         self.m3_gprime_replay_effective: bool = hasattr(gprime, "learn_m3_episodes")
         self._refresh_gprime_coverage()
@@ -1900,8 +1894,6 @@ class CognitiveCycle:
         """Epistemic uncertainty for D4 and A3.
 
         Reads from model's _last_mutual_info which each world model sets:
-          - WorldModelGPrime (discrete): Shannon entropy of posterior / log(2)
-          - WorldModelGPrime (Gaussian): differential entropy H=0.5*log(2πeσ²)
           - WorldModelMLP: MC-Dropout mutual information ≈ log(1+var)
         """
         mi = getattr(self.gprime, "_last_mutual_info", None)
@@ -2896,11 +2888,8 @@ class CognitiveCycle:
         """Estimate empowerment I(S';A|S) from the world model (C2 fix).
 
         Uses model-specific methods:
-          - Gaussian G' (WorldModelGPrime): Closed-form Gaussian MI via
-            conditional covariance Schur complements (AF-002).
           - MLP G' (WorldModelMLP): MC Dropout-based Gaussian MI via
             estimate_empowerment() (C2 fix — replaces std(confidences)).
-          - Discrete G' (WorldModelGPrime): Variance-based heuristic.
 
         Falls back to 0.3 if no model-specific method is available.
 
@@ -3173,59 +3162,11 @@ class CognitiveCycle:
     # ── G' Factory Helpers ────────────────────────────────────
 
     def _refresh_gprime_coverage(self) -> None:
-        """Record discrete G' dim coverage; warn once if below threshold."""
-        gp = self.gprime
-        if isinstance(gp, WorldModelMLP):
-            modeled = int(self.state_dim)
-        elif hasattr(gp, "has_gaussian_nodes") and gp.has_gaussian_nodes():
-            modeled = int(self.state_dim)
-        else:
-            modeled = int(min(DISCRETE_GRAPH_MAX_DIMS, self.state_dim))
-        self.gprime_modeled_dims = modeled
-        self.gprime_coverage_ratio = (
-            float(modeled) / float(self.state_dim) if self.state_dim > 0 else 1.0
-        )
-        self.tspl_world_model_coupled = hasattr(gp, "set_tspl_bias")
-        self.m3_gprime_replay_effective = hasattr(gp, "learn_m3_episodes")
-        if (
-            self.gprime_coverage_ratio < GPRIME_COVERAGE_WARN_THRESHOLD
-            and not self._gprime_coverage_warned
-        ):
-            self._gprime_coverage_warned = True
-            _log(
-                logger, "warning", "gprime.coverage_low",
-                modeled_dims=self.gprime_modeled_dims,
-                state_dim=self.state_dim,
-                coverage_ratio=round(self.gprime_coverage_ratio, 4),
-                cap=DISCRETE_GRAPH_MAX_DIMS,
-            )
-
-    @staticmethod
-    def _build_discrete_graph_nodes(graph: Any, state_dim: int) -> None:
-        """Populate a discrete G' with binary state-nodes and temporal edges.
-
-        Shared by the discrete-only and hybrid (ensemble) branches to
-        eliminate a ~15-line duplication. Only the first
-        ``DISCRETE_GRAPH_MAX_DIMS`` state dimensions are modeled.
-        """
-        from phca.world_model.graph import StateNode, TemporalEdge
-
-        for i in range(min(state_dim, DISCRETE_GRAPH_MAX_DIMS)):
-            name_t = f"s{i}_t"
-            name_t1 = f"s{i}_t1"
-            graph.add_node(StateNode(
-                name=name_t, cpd_type="discrete", parents=[],
-                cardinality=2,
-                params=np.array([[0.5], [0.5]], dtype=np.float32),
-            ))
-            graph.add_node(StateNode(
-                name=name_t1, cpd_type="discrete", parents=[name_t],
-                cardinality=2,
-                params=np.array([[0.6, 0.4], [0.4, 0.6]], dtype=np.float32),
-            ))
-            graph.add_temporal_edge(TemporalEdge(
-                source=name_t, target=name_t1, lag=1,
-            ))
+        """Record the supported model's state coverage and learning hooks."""
+        self.gprime_modeled_dims = int(self.state_dim)
+        self.gprime_coverage_ratio = 1.0
+        self.tspl_world_model_coupled = hasattr(self.gprime, "set_tspl_bias")
+        self.m3_gprime_replay_effective = hasattr(self.gprime, "learn_m3_episodes")
 
     @classmethod
     def _build_gprime(
@@ -3239,35 +3180,14 @@ class CognitiveCycle:
         seed: int = 42,
         position_dim: Optional[int] = None,
     ) -> Any:
-        """Build the world-model (G') module, dispatching by mode.
-
-        Supports three modes:
-          - use_mlp:   WorldModelMLP (pure NumPy, default)
-          - continuous: WorldModelGPrime (Gaussian CPDs)
-          - discrete:  WorldModelGPrime (binary; pgmpy when installed)
-        """
-
-        if use_mlp:
-            return WorldModelMLP(
-                state_dim=state_dim, action_dim=action_dim,
-                hidden_dim=mlp_hidden_dim, seed=seed, lr=mlp_lr,
-                position_dim=position_dim,
-            )
-        elif use_continuous:
-            from phca.world_model.graph import WorldModelGPrime
-
-            return WorldModelGPrime.build_gaussian_grid(
-                state_dim=state_dim, action_dim=action_dim,
-                transition_std=0.5, seed=seed,
-            )
-        else:
-            from phca.world_model.graph import WorldModelGPrime
-
-            gprime = WorldModelGPrime(
-                state_dim=state_dim, action_dim=action_dim, seed=seed,
-            )
-            cls._build_discrete_graph_nodes(gprime, state_dim)
-            return gprime
+        """Build the supported NumPy world model."""
+        if not use_mlp:
+            raise ValueError("graph world model was removed; use the default MLP")
+        return WorldModelMLP(
+            state_dim=state_dim, action_dim=action_dim,
+            hidden_dim=mlp_hidden_dim, seed=seed, lr=mlp_lr,
+            position_dim=position_dim,
+        )
 
     # ── Unified Builder (Phase 4) ─────────────────────────────
 
@@ -3299,10 +3219,8 @@ class CognitiveCycle:
             env: An environment implementing EnvironmentProtocol
                 (e.g., GridWorld, MuJoCoSimpleEnv).
             seed: Random seed for reproducibility.
-            use_mlp: If True, use the pure-NumPy MLP world model.
-            use_continuous: If True (and use_mlp=False), use Gaussian
-                CPDs with analytic inference. If both False, uses discrete
-                binary G' with pgmpy exact inference.
+            use_mlp: Must be True; the graph world model is archived.
+            use_continuous: Retained for compatibility; the MLP supports both spaces.
             mlp_lr: Learning rate for MLP (default 0.1; use 0.05 for
                 smooth continuous targets like MuJoCo).
             mlp_hidden_dim: MLP hidden layer size (default 128).
@@ -3318,13 +3236,11 @@ class CognitiveCycle:
         Returns:
             Configured CognitiveCycle instance.
         """
-        action_space = validate_environment(env)
+        validate_environment(env)
         state_dim = env.get_state_dim()
         action_dim = env.action_space_size
-        if isinstance(action_space, ContinuousSpace) and not use_mlp and not use_continuous:
-            raise ValueError(
-                "continuous environments require use_mlp=True or use_continuous=True"
-            )
+        if not use_mlp:
+            raise ValueError("graph world model was removed; use the default MLP")
         if mlp_hidden_dim <= 0:
             raise ValueError("mlp_hidden_dim must be positive")
         if mlp_lr <= 0:
@@ -3437,8 +3353,8 @@ class CognitiveCycle:
         Args:
             env_name: gymnasium MuJoCo environment ID.
             seed: Random seed.
-            use_mlp: If True, use the pure-NumPy MLP world model.
-            use_continuous: If True (and use_mlp=False), use Gaussian CPDs.
+            use_mlp: Must be True; the graph world model is archived.
+            use_continuous: Retained for compatibility.
             render_mode: Gymnasium render mode (None for headless, "human" for a window).
             observers: Objects whose ``on_cycle(cycle, metrics)`` runs after each cycle.
 
@@ -3451,14 +3367,6 @@ class CognitiveCycle:
         from phca.environments.mujoco_env import MuJoCoSimpleEnv
 
         env = MuJoCoSimpleEnv(env_name=env_name, seed=seed, render_mode=render_mode)
-
-        if not use_mlp and not use_continuous:
-            import warnings
-            warnings.warn(
-                "Discrete G' with continuous MuJoCo observations will "
-                "quantise all values to 0/1. Use use_mlp=True or "
-                "use_continuous=True for MuJoCo environments."
-            )
 
         cycle = cls.build(
             env=env, seed=seed,

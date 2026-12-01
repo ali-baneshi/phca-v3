@@ -3,6 +3,5 @@
 #
 #   pip install -e .                    # runtime
 #   pip install -e ".[dev]"             # + pytest, ruff
-#   pip install -e ".[dev,graph]"       # + pgmpy for the experimental graph world model
 #   pip install -e ".[mujoco]"          # + MuJoCo continuous environments
 -e .

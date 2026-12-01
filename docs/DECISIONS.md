@@ -3,7 +3,8 @@
 Status: describes decisions governing `42364c3`; verified 2026-12-01.
 
 - Default GridWorld control uses geometry; the learned selector is experimental.
-- NumPy is the sole hard runtime dependency. The MLP is the default predictor.
+- NumPy is the sole hard runtime dependency. The MLP is the supported predictor;
+  the graph predictor has been quarantined.
 - CLI runs use timing-independent resource checks and disclose that omission.
 - Results count attempts and distinguish unsuccessful or incomplete attempts.
 - Removed code and its exclusive tests are quarantined in `attic/`.

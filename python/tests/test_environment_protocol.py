@@ -63,6 +63,11 @@ def test_builder_rejects_invalid_noise_intensity():
         CognitiveCycle.build(env=env, noise_profile="gaussian", noise_intensity=1.5)
 
 
+def test_removed_graph_world_model_has_a_clear_error():
+    with pytest.raises(ValueError, match="graph world model.*removed"):
+        CognitiveCycle.build_for_env(size=5, seed=0, use_mlp=False)
+
+
 def test_unreachable_goal_does_not_report_success():
     env = GridWorld(size=5, obstacles=[(0, 1), (1, 0)], seed=0)
     env.grid[env.goal_pos] = env.EMPTY
