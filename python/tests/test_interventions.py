@@ -1,8 +1,20 @@
 """Tests for the intervention options still supported by the cycle."""
 
+import pytest
+
 from phca.core.cycle import CognitiveCycle
 from phca.evaluation.interventions import InterventionConfig
 from phca.evaluation.trace import TraceCollector
+
+
+def test_confidence_gated_selector_is_not_a_supported_intervention():
+    with pytest.raises(TypeError):
+        InterventionConfig(confidence_gated_selector=True)
+
+
+def test_retired_confidence_gate_config_is_not_silently_ignored():
+    with pytest.raises(ValueError, match="confidence_gated"):
+        InterventionConfig.from_ablation_dict({"confidence_gated_selector": True})
 
 
 def test_no_prediction_intervention():

@@ -7,6 +7,9 @@ Status: describes decisions governing `1e751c8` and accompanying changes; verifi
   the graph predictor has been quarantined.
 - Pendulum-v1 is the sole optional continuous environment; the legacy
   `mujoco` extra installs Gymnasium without MuJoCo.
+- Cycle execution is synchronous; the experimental async path is quarantined.
+- The separate opt-in confidence-gated selector is quarantined; the CLI retains
+  geometry and experimental prediction-scored selection.
 - CLI runs use timing-independent resource checks and disclose that omission.
 - Results count attempts and distinguish unsuccessful or incomplete attempts.
 - Removed code and its exclusive tests are quarantined in `attic/`.

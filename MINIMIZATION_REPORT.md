@@ -66,7 +66,8 @@ The complete path-by-path quarantine ledger and commit IDs are maintained in
   research artifacts (`2659eda`); unused evaluation utilities (`5821cdd`);
   graph and Gaussian models with their exclusive tests (`e742d7b`).
 - **Further cuts:** the continuous environment is limited to Pendulum
-  (`f460c0f`); asynchronous cycle execution is quarantined.
+  (`f460c0f`); asynchronous cycle execution (`dad4878`) and the separate
+  opt-in confidence-gated selector are quarantined.
 - **Delete outright:** no ignored local JS scaffolding or bulk logs were deleted;
   they were not tracked. Rewritten current documentation remains recoverable in
   Git history and historical documents are in the attic.
