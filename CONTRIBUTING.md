@@ -2,7 +2,7 @@
 
 Status: describes the workflow at `42364c3`; verified 2026-12-01.
 
-Use Python 3.11 or 3.12. Install `python -m pip install -e '.[dev,stats]'`.
+Use Python 3.11 or 3.12. Install `python -m pip install -e '.[dev]'`.
 Run `pytest -q`, `ruff check python/ scripts/ --no-cache`, and
 `PYTHON=python ./scripts/gate.sh` before submitting changes. The gate imports
 the package, runs all collected tests and checks a wheel built from a clean

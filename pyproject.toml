@@ -27,9 +27,6 @@ mujoco = [
     "gymnasium[mujoco]==1.0.0",
     "mujoco==3.2.7",
 ]
-stats = [
-    "scipy>=1.12",
-]
 graph = [
     "pgmpy==1.0.0",
 ]

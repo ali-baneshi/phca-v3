@@ -23,11 +23,11 @@ all: lint test-all
 
 setup:
 	$(PYTHON) -m venv .venv
-	. .venv/bin/activate && pip install --upgrade pip && pip install -e ".[dev,stats]"
+	. .venv/bin/activate && pip install --upgrade pip && pip install -e ".[dev]"
 	@echo "Done. Run 'make test-all' to verify."
 
 install-deps:
-	$(PYTHON) -m pip install -e ".[dev,stats]"
+	$(PYTHON) -m pip install -e ".[dev]"
 
 install-mujoco-deps:
 	$(PYTHON) -m pip install -e ".[mujoco]"
