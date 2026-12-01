@@ -1,7 +1,7 @@
 # PHCA — Docker Compose
 #
 #   docker compose run --rm test        run the pytest suite
-#   docker compose run --rm ci-local    lint + tests + causal smoke
+#   docker compose run --rm ci-local    lint + tests
 #   docker compose run --rm bash        interactive shell with MuJoCo
 
 services:

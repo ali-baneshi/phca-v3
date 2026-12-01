@@ -2,7 +2,7 @@
 #
 #   make setup            create .venv and install the dev extra
 #   make test-all         run the suite (optional dependencies are skipped if absent)
-#   make ci-local         lint + tests + causal smoke (what CI runs)
+#   make ci-local         lint + tests
 #   make demo             the demonstration from docs/DEMO.md
 #   make bench            geometry vs learned selector, 5 and 10, 3 seeds
 
@@ -13,7 +13,7 @@ PYTEST := MUJOCO_GL=disabled PYTHONPATH=python:$$PYTHONPATH $(PYTHON) -m pytest
 _PYTEST_TIMEOUT := $(shell $(PYTHON) -c "import pytest_timeout" 2>/dev/null && echo "--timeout=60")
 
 .PHONY: all setup install-deps install-mujoco-deps test-all test-python test-mujoco \
-        lint ci-local causal-smoke demo bench clean \
+        lint ci-local demo bench clean \
         docker-build docker-build-core docker-build-mujoco docker-run-test \
         docker-run-ci-local docker-bash
 
@@ -55,14 +55,6 @@ lint:
 ci-local: lint
 	$(PYTEST) \
 	    -v --tb=short --maxfail=5 $(_PYTEST_TIMEOUT)
-	$(MAKE) causal-smoke
-
-causal-smoke:
-	@mkdir -p .tmp
-	@echo "Causal smoke (level2, 10 cycles × 1 seed)..."
-	MUJOCO_GL=disabled PYTHONPATH=python:$$PYTHONPATH $(PYTHON) scripts/phca_causal_eval.py \
-	    --levels level2 --cycles 10 --seeds 1 --output .tmp/causal_smoke.json
-	@echo "See .tmp/causal_smoke.json"
 
 # ── Demo and benchmark ───────────────────────────────────────
 

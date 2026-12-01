@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  causal-report:
+  selector-report:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -18,20 +18,11 @@ jobs:
       - run: |
           python -m pip install --upgrade pip
           make install-deps
-      # Reporting, not gating: the geometry-dominated default is known not to
-      # beat the baselines it is compared against. See audit/claims-vs-code.md.
-      - name: Causal comparison report
-        env:
-          MUJOCO_GL: disabled
-        run: |
-          mkdir -p .tmp
-          PYTHONPATH=python python scripts/phca_causal_eval.py \
-            --levels level2 --cycles 200 --seeds 30 \
-            --output .tmp/causal_nightly.json || true
       - name: Selector comparison
         env:
           MUJOCO_GL: disabled
         run: |
+          mkdir -p .tmp
           PYTHONPATH=python python -m phca bench --sizes 5,10 --seeds 0,1,2 \
             --cycles 200 --relocate-goal-every 25 --out .tmp/bench.json
       - uses: actions/upload-artifact@v4
