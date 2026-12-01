@@ -1,6 +1,6 @@
 # PHCA: a cognitive-cycle research prototype
 
-Status: describes the runtime at `42364c3`; verified 2026-12-01.
+Status: describes the runtime at `1e751c8` and accompanying changes; verified 2026-12-01.
 
 ## What this does not do
 
@@ -50,7 +50,8 @@ is conditional on success. Details and reproducible commands are in
 - A NumPy world model and a discrete GridWorld. Other legacy library paths remain
   during minimization; the supported entry points are the CLI commands above.
 - An optional continuous Pendulum environment: install `.[mujoco]` and run
-  `phca run --env pendulum`. GUI code is quarantined.
+  `phca run --env pendulum`. The extra's legacy name is retained, but it
+  installs Gymnasium rather than MuJoCo. GUI code is quarantined.
 - An archive of removed code and its tests in [attic](attic/README.md).
 
 Read [architecture](docs/ARCHITECTURE.md), [limitations](docs/LIMITATIONS.md),

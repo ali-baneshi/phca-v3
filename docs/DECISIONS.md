@@ -1,10 +1,12 @@
 # Current decisions
 
-Status: describes decisions governing `e742d7b`; verified 2026-12-01.
+Status: describes decisions governing `1e751c8` and accompanying changes; verified 2026-12-01.
 
 - Default GridWorld control uses geometry; the learned selector is experimental.
 - NumPy is the sole hard runtime dependency. The MLP is the supported predictor;
   the graph predictor has been quarantined.
+- Pendulum-v1 is the sole optional continuous environment; the legacy
+  `mujoco` extra installs Gymnasium without MuJoCo.
 - CLI runs use timing-independent resource checks and disclose that omission.
 - Results count attempts and distinguish unsuccessful or incomplete attempts.
 - Removed code and its exclusive tests are quarantined in `attic/`.

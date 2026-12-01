@@ -2,7 +2,7 @@
 # PHCA — Docker image
 # =============================================================================
 #   docker build --target phca-core   -t phca:core   .   numpy + dev tools
-#   docker build --target phca-mujoco -t phca:mujoco .   + MuJoCo environments
+#   docker build --target phca-mujoco -t phca:mujoco .   + Gymnasium Pendulum
 #
 # Dependencies come from pyproject.toml extras; there is no separate pin list.
 # =============================================================================
@@ -19,14 +19,8 @@ RUN pip install --no-cache-dir -e ".[dev]"
 ENV MUJOCO_GL=disabled
 ENTRYPOINT ["python"]
 
-# ── MuJoCo runtime ───────────────────────────────────────────────────────────
+# ── Optional continuous runtime (legacy target name) ─────────────────────────
 
 FROM phca-core AS phca-mujoco
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgl1 \
-    libglfw3 \
-    libosmesa6 \
-    && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir -e ".[mujoco]"

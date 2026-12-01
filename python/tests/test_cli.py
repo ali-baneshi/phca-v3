@@ -143,11 +143,11 @@ class TestArgumentValidation:
         assert proc.returncode == 2, proc.stderr
         assert proc.stderr.strip()
 
-    def test_missing_mujoco_exits_3_with_install_hint(self, tmp_path: Path) -> None:
+    def test_missing_gymnasium_exits_3_with_install_hint(self, tmp_path: Path) -> None:
         env = os.environ.copy()
         env["PYTHONPATH"] = _PYTHONPATH
         env["MUJOCO_GL"] = "disabled"
-        blocker = tmp_path / "block" / "mujoco"
+        blocker = tmp_path / "block" / "gymnasium"
         blocker.mkdir(parents=True)
         (blocker / "__init__.py").write_text('raise ImportError("blocked")\n')
         env["PYTHONPATH"] = f"{blocker.parent}{os.pathsep}{_PYTHONPATH}"
@@ -157,6 +157,19 @@ class TestArgumentValidation:
         )
         assert proc.returncode == 3, proc.stderr
         assert "phca[mujoco]" in proc.stderr
+
+    def test_pendulum_does_not_require_mujoco(self, tmp_path: Path) -> None:
+        pytest.importorskip("gymnasium")
+        env = os.environ.copy()
+        blocker = tmp_path / "block" / "mujoco"
+        blocker.mkdir(parents=True)
+        (blocker / "__init__.py").write_text('raise ImportError("blocked")\n')
+        env["PYTHONPATH"] = f"{blocker.parent}{os.pathsep}{_PYTHONPATH}"
+        proc = subprocess.run(
+            [sys.executable, "-m", "phca", "run", "--env", "pendulum", "--cycles", "2"],
+            capture_output=True, text=True, env=env, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
 
 
 class TestBench:

@@ -57,10 +57,9 @@ def _build(env: str, size: int, seed: int, selector: str) -> CognitiveCycle:
     else:
         try:
             import gymnasium  # noqa: F401
-            import mujoco  # noqa: F401
         except ImportError as exc:
             raise UsageError(
-                f"env '{env}' needs the MuJoCo extra (pip install 'phca[mujoco]'): {exc}"
+                f"env '{env}' needs Gymnasium (pip install 'phca[mujoco]'): {exc}"
             ) from exc
         cycle = CognitiveCycle.build_for_mujoco(
             env_name="Pendulum-v1", seed=seed, interventions=interventions

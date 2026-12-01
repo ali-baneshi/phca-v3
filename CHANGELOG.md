@@ -1,9 +1,11 @@
 # Changelog
 
-Status: describes changes through `e742d7b`; verified 2026-12-01.
+Status: describes changes through `1e751c8` and accompanying changes; verified 2026-12-01.
 
 ## Unreleased
 
+- Limited continuous support to Pendulum and removed the MuJoCo dependency.
+- Isolated package builds from stale local build artifacts.
 - Added installable `phca run`, `bench`, and `replay` commands.
 - Quarantined the Observatory, unused evaluation harnesses, and environment helpers.
 - Made the NumPy MLP the default world model and NumPy the only core dependency.

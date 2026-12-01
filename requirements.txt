@@ -3,5 +3,5 @@
 #
 #   pip install -e .                    # runtime
 #   pip install -e ".[dev]"             # + pytest, ruff
-#   pip install -e ".[mujoco]"          # + MuJoCo continuous environments
+#   pip install -e ".[mujoco]"          # + Gymnasium Pendulum (legacy extra name)
 -e .

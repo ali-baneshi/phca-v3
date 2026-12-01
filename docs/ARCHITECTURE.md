@@ -1,6 +1,6 @@
 # Architecture
 
-Status: describes synchronous execution at `42364c3`; verified 2026-12-01.
+Status: describes synchronous execution at `1e751c8` and accompanying changes; verified 2026-12-01.
 
 `phca.core.cycle.CognitiveCycle.step` orchestrates the default run:
 
@@ -23,3 +23,6 @@ receive real-time checks by default.
 Modules under `attic/` are historical and are not installed. The implementation
 still contains experimental library paths beyond the supported CLI. See
 [limitations](LIMITATIONS.md) before interpreting results.
+
+The only supported continuous environment is Gymnasium's Pendulum-v1. The
+legacy-named `mujoco` extra installs Gymnasium; MuJoCo is not required.

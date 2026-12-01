@@ -3331,7 +3331,7 @@ class CognitiveCycle:
     @classmethod
     def build_for_mujoco(
         cls,
-        env_name: str = "InvertedPendulum-v5",
+        env_name: str = "Pendulum-v1",
         seed: int = 42,
         use_mlp: bool = True,
         use_continuous: bool = True,
@@ -3342,7 +3342,7 @@ class CognitiveCycle:
         noise_profile: Optional[str] = None,
         noise_intensity: float = 0.1,
     ) -> CognitiveCycle:
-        """Build a cognitive cycle for a MuJoCo physics environment.
+        """Build a cognitive cycle for the optional Pendulum environment.
 
         Thin wrapper around build() that creates a MuJoCoSimpleEnv.
         Uses MuJoCo-appropriate defaults: MLP with LR=0.05, higher RBTA
@@ -3350,7 +3350,7 @@ class CognitiveCycle:
         physics step) on variable CI runners (D-128, D-131).
 
         Args:
-            env_name: gymnasium MuJoCo environment ID.
+            env_name: Must be "Pendulum-v1".
             seed: Random seed.
             use_mlp: Must be True; the graph world model is archived.
             use_continuous: Retained for compatibility.

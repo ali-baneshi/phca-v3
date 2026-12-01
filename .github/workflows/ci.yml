@@ -85,12 +85,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: 'pip'
-      - name: Install with MuJoCo
+      - name: Install with optional Pendulum support
         run: |
           python -m pip install --upgrade pip
           make install-deps
           make install-mujoco-deps
-      - name: MuJoCo integration tests
+      - name: Pendulum integration tests
         env:
           MUJOCO_GL: disabled
         run: make test-mujoco

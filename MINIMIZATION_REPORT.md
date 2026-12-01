@@ -6,8 +6,7 @@ Status: measurements and assessment of `e742d7b` and accompanying changes, verif
 
 This is a substantial reduction, **not completion of the requested minimal or
 production-ready product**. Package code still exceeds the 8,000-line target,
-the cycle retains experimental branches and flags, and the continuous library
-still supports environments beyond the CLI's Pendulum choice. The remaining
+and the cycle retains experimental branches and flags. The remaining
 claims audit is a spot-check, not a complete review of every historical claim.
 The code remains a research prototype; tests are not evidence of deployment
 safety. `docs/LIMITATIONS.md` describes the supported surface and its limits.
@@ -19,7 +18,7 @@ environment in `audit/baseline.md`. The after measurements below use Python
 3.12.12 and NumPy 1.26.4 on this machine. Counts and times vary with the
 environment; the test populations and interpreters are not equivalent.
 
-| Measure | Baseline | After | Evidence or method |
+| Measure | Baseline | At `e742d7b` | Evidence or method |
 |---|---:|---:|---|
 | Package Python lines, excluding tests | 30,759 | 11,998 | `git ls-files 'python/phca/**/*.py' 'python/phca/*.py' \| rg -v '/tests/' \| xargs wc -l`; baseline in `audit/baseline.md` |
 | Top-level package directories | 16 | 14 | `find python/phca -maxdepth 1 -mindepth 1 -type d ! -name __pycache__` |
@@ -97,7 +96,7 @@ observable behavior and require decomposing interleaved branches, rewriting
 tests and re-evaluating the scientific scope rather than merely quarantining
 unreachable modules. Those cuts have not been established as safe here. The
 next work should characterize and remove unused intervention combinations,
-limit the continuous environment surface, simplify cycle dependencies in
+continue simplifying cycle dependencies in
 small tested commits, and independently review all remaining claims. A line
 count alone cannot justify silently discarding those behaviors or describing
 the result as production-ready.

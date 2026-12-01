@@ -24,8 +24,7 @@ dev = [
     "ruff==0.2.0",
 ]
 mujoco = [
-    "gymnasium[mujoco]==1.0.0",
-    "mujoco==3.2.7",
+    "gymnasium==1.0.0",
 ]
 
 [project.scripts]
