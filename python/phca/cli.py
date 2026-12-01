@@ -43,7 +43,11 @@ class UsageError(Exception):
 def _interventions(selector: str) -> InterventionConfig:
     if selector == "geometry":
         return InterventionConfig()
-    return InterventionConfig(disable_blended_scorer=False)
+    return InterventionConfig(
+        disable_blended_scorer=False,
+        before_blended_warmup_cycles=0,
+        adaptive_confidence_gating=False,
+    )
 
 
 def _build(env: str, size: int, seed: int, selector: str) -> CognitiveCycle:
@@ -53,9 +57,10 @@ def _build(env: str, size: int, seed: int, selector: str) -> CognitiveCycle:
     else:
         try:
             import gymnasium  # noqa: F401
+            import mujoco  # noqa: F401
         except ImportError as exc:
             raise UsageError(
-                f"env '{env}' needs Gymnasium (pip install 'phca[mujoco]'): {exc}"
+                f"env '{env}' needs the MuJoCo extra (pip install 'phca[mujoco]'): {exc}"
             ) from exc
         cycle = CognitiveCycle.build_for_mujoco(
             env_name="Pendulum-v1", seed=seed, interventions=interventions

@@ -42,10 +42,10 @@ test-python:
 	    -v --tb=short --maxfail=5 $(_PYTEST_TIMEOUT)
 
 test-mujoco:
-	@echo "Running Pendulum integration tests (needs gymnasium)..."
+	@echo "Running MuJoCo integration tests (needs gymnasium[mujoco])..."
 	$(PYTEST) python/tests/test_mujoco_env.py \
 	    python/tests/test_cycle_with_mujoco.py \
-	    python/tests/test_continuous_actions.py python/tests/test_pendulum_only.py \
+	    python/tests/test_continuous_actions.py \
 	    -v --tb=short --maxfail=5
 
 lint:

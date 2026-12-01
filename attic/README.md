@@ -1,7 +1,5 @@
 # attic/
 
-Status: quarantine ledger through `1e751c8` and accompanying changes; verified 2026-12-01.
-
 Quarantined code, scripts, tests, and documents removed during minimization.
 Everything here is tracked so history and context remain browsable, but none of
 it is part of the product.
@@ -39,8 +37,3 @@ back with `git mv` and re-adding its dependencies and tests.
 | `scripts/phca_causal_eval.py`, `python/tests/test_causal_eval.py` | Standalone historical harness and its exclusive tests are outside the supported CLI; its gate used different metrics | CLI selector comparison; no claim of causal equivalence | `9b02fbb` |
 | `python/phca/evaluation/metrics/`, `baselines/{greedy,random_agent,search}.py` | Statistics and standalone baselines were used only by historical evaluation; the retained cycle still calls BFS | Minimal BFS helper and CLI attempt summaries | `5821cdd` |
 | `python/phca/world_model/{graph,gaussian}.py`, their tests, `python/tests/test_grid_rbta_bounds.py`, and original mixed-purpose tests marked `before_graph_cut` | Experimental graph predictor and exclusive tests are outside the CLI; mixed-purpose behavior tests now exercise the supported predictor | NumPy MLP and retained CLI and cycle tests | `e742d7b` |
-| `python/phca/environments/mujoco_env.before_pendulum_only.py`, `python/tests/{test_mujoco_env,test_cycle_with_mujoco,test_continuous_actions}.py`, `python/tests/test_cli.before_pendulum_only.py` | Original multi-environment wrapper and mixed tests include retired Reacher and InvertedPendulum paths | Pendulum adapter and retained supported-path tests | `f460c0f` |
-| `python/phca/core/cycle.before_async_cut.py`, `python/phca/config.before_async_cut.py`, `python/phca/core/tests/test_cycle.before_async_cut.py` | Experimental asynchronous cycle, transport types, and their mixed-purpose tests | Synchronous cycle and retained behavior tests | `dad4878` |
-| `python/phca/core/cycle.before_confidence_gate_cut.py`, `python/phca/evaluation/interventions.before_confidence_gate_cut.py`, `python/phca/core/tests/test_confidence_gated_selection.py`, `python/tests/test_interventions.before_confidence_gate_cut.py` | Unused opt-in confidence-gated selector and its exclusive tests | Supported geometry and experimental prediction-scored selectors | `7fd5269` |
-| `python/phca/evaluation/trace.py`, `python/phca/core/cycle.before_trace_cut.py`, `python/phca/evaluation/__init__.before_trace_cut.py`, and mixed tests marked `before_trace_cut` | Trace collector was only used by tests, not the CLI | CLI summaries and cycle observers | `2dc11d1` |
-| `python/phca/core/cycle.before_adaptive_gate_cut.py`, `python/phca/evaluation/interventions.before_adaptive_gate_cut.py`, `python/phca/cli.before_adaptive_gate_cut.py`, and mixed tests marked `before_adaptive_gate_cut` | Adaptive and agreement gates and calibration probes were not used for either CLI selector | Explicit geometry or prediction-scored selection | This commit; hash recorded in follow-up |

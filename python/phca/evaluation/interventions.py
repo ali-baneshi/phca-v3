@@ -49,7 +49,7 @@ class InterventionConfig:
     is intentional (per D-156 / D-161): the blended scorer does not outperform
     geometry at either 5×5 or 10×10 L2 causal gate after the RBTA fix.
     Set ``disable_blended_scorer=False`` to enable prediction-scored selection
-    without adaptive confidence or agreement-based fallback.
+    with adaptive confidence gating and agreement-based fallback.
     """
 
     enable_prediction: bool = True
@@ -64,6 +64,20 @@ class InterventionConfig:
     disable_task_lock: bool = False
     disable_planning_grid: bool = False
     disable_blended_scorer: bool = True
+    confidence_gated_selector: bool = False
+    confidence_gated_warmup_cycles: int = 50
+    confidence_gated_threshold: float = 0.9
+    confidence_gated_window: int = 30
+    confidence_gated_min_samples: int = 5
+    adaptive_confidence_gating: bool = True  # D-156: fall back to geometry when G' confidence < threshold
+    agreement_gating: bool = True            # Round 7 (NEW-10): fall back to geometry when blended scorer persistently disagrees with geometry
+    agreement_window: int = 30               # Round 7: number of recent cycles to track agreement rate
+    agreement_threshold: float = 0.3         # Round 7: minimum agreement rate below which blended scorer is overridden
+    before_blended_warmup_cycles: int = 50  # D-157: pure geometry for first N cycles before enabling blended scorer
+    calibration_probe_interval: int = 100  # D-158: cycles between self-calibration probes
+    calibration_probe_samples: int = 16    # D-158: number of (s,a,s') triples per probe
+    calibration_min_threshold: float = 0.4 # D-158: floor for adaptive threshold
+    calibration_max_threshold: float = 0.95# D-158: ceiling for adaptive threshold
     stage_order: Optional[List[str]] = None
     minimal_cycle: bool = False
     resource_policy: str = "time"  # time | energy | memory
@@ -112,13 +126,6 @@ class InterventionConfig:
     @classmethod
     def from_ablation_dict(cls, d: dict, *, causal_fair: bool = False) -> "InterventionConfig":
         """Build from experiment manifest ablation block."""
-        unsupported = (
-            "confidence_gated", "adaptive_confidence_gating", "agreement_",
-            "before_blended_warmup_cycles", "calibration_",
-        )
-        for key in d:
-            if key.startswith(unsupported):
-                raise ValueError(f"{key} is no longer supported")
         cfg = cls(
             enable_prediction=d.get("enable_prediction", True),
             enable_mdim=d.get("enable_mdim", True),
@@ -132,6 +139,20 @@ class InterventionConfig:
             disable_task_lock=d.get("disable_task_lock", False),
             disable_planning_grid=d.get("disable_planning_grid", False),
             disable_blended_scorer=d.get("disable_blended_scorer", True),
+            confidence_gated_selector=d.get("confidence_gated_selector", False),
+            confidence_gated_warmup_cycles=int(d.get("confidence_gated_warmup_cycles", 50)),
+            confidence_gated_threshold=float(d.get("confidence_gated_threshold", 0.9)),
+            confidence_gated_window=int(d.get("confidence_gated_window", 30)),
+            confidence_gated_min_samples=int(d.get("confidence_gated_min_samples", 5)),
+            adaptive_confidence_gating=d.get("adaptive_confidence_gating", True),
+            agreement_gating=d.get("agreement_gating", True),
+            agreement_window=int(d.get("agreement_window", 30)),
+            agreement_threshold=float(d.get("agreement_threshold", 0.3)),
+            before_blended_warmup_cycles=int(d.get("before_blended_warmup_cycles", 50)),
+            calibration_probe_interval=int(d.get("calibration_probe_interval", 100)),
+            calibration_probe_samples=int(d.get("calibration_probe_samples", 16)),
+            calibration_min_threshold=float(d.get("calibration_min_threshold", 0.4)),
+            calibration_max_threshold=float(d.get("calibration_max_threshold", 0.95)),
             minimal_cycle=d.get("minimal_cycle", False),
             stage_order=d.get("stage_order"),
             resource_policy=d.get("resource_policy", "time"),
@@ -163,3 +184,53 @@ class InterventionConfig:
         return "_".join(parts) if parts else "full"
 
 
+def action_selection_interpretation(
+    interventions: Optional[InterventionConfig] = None,
+    *,
+    environment: str = "gridworld",
+) -> dict:
+    """Honesty labels for Φ-IQ / goal metrics under current selector defaults.
+
+    Under ``disable_blended_scorer=True`` (default), GridWorld L2 goal metrics
+    largely reflect planner competence, not G′-scored control (D-156/D-161).
+    """
+    iv = interventions or InterventionConfig()
+    if environment != "gridworld":
+        return {
+            "action_selection_mode": "environment_specific",
+            "disable_blended_scorer": bool(iv.disable_blended_scorer),
+            "confidence_gated_selector": bool(iv.confidence_gated_selector),
+            "interpretation_caveat": (
+                "Non-GridWorld Φ-IQ path; continuous MPC is prediction-primary when applicable."
+            ),
+        }
+    if iv.confidence_gated_selector:
+        return {
+            "action_selection_mode": "confidence_gated_opt_in",
+            "disable_blended_scorer": bool(iv.disable_blended_scorer),
+            "confidence_gated_selector": True,
+            "interpretation_caveat": (
+                "Confidence-gated G′-scored discrete selection active (opt-in); geometry "
+                "is used during warm-up, below threshold, or after rolling success fallback."
+            ),
+        }
+    if iv.disable_blended_scorer:
+        return {
+            "action_selection_mode": "pure_geometry_default",
+            "disable_blended_scorer": True,
+            "confidence_gated_selector": bool(iv.confidence_gated_selector),
+            "interpretation_caveat": (
+                "L2 goal_complexity / Φ-IQ under default discrete GridWorld largely "
+                "reflects BFS/Manhattan planner competence, not G′-scored control "
+                "(D-156/D-161). Use --enable-blended-scorer for prediction-scored path."
+            ),
+        }
+    return {
+        "action_selection_mode": "blended_opt_in",
+        "disable_blended_scorer": False,
+        "confidence_gated_selector": False,
+        "interpretation_caveat": (
+            "Blended G′-scored discrete selection active (opt-in); still subject to "
+            "agreement/confidence gating fallbacks."
+        ),
+    }

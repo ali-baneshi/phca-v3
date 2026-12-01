@@ -6,7 +6,8 @@ Status: measurements and assessment of `e742d7b` and accompanying changes, verif
 
 This is a substantial reduction, **not completion of the requested minimal or
 production-ready product**. Package code still exceeds the 8,000-line target,
-and the cycle retains experimental branches and flags. The remaining
+the cycle retains experimental branches and flags, and the continuous library
+still supports environments beyond the CLI's Pendulum choice. The remaining
 claims audit is a spot-check, not a complete review of every historical claim.
 The code remains a research prototype; tests are not evidence of deployment
 safety. `docs/LIMITATIONS.md` describes the supported surface and its limits.
@@ -18,7 +19,7 @@ environment in `audit/baseline.md`. The after measurements below use Python
 3.12.12 and NumPy 1.26.4 on this machine. Counts and times vary with the
 environment; the test populations and interpreters are not equivalent.
 
-| Measure | Baseline | At `e742d7b` | Evidence or method |
+| Measure | Baseline | After | Evidence or method |
 |---|---:|---:|---|
 | Package Python lines, excluding tests | 30,759 | 11,998 | `git ls-files 'python/phca/**/*.py' 'python/phca/*.py' \| rg -v '/tests/' \| xargs wc -l`; baseline in `audit/baseline.md` |
 | Top-level package directories | 16 | 14 | `find python/phca -maxdepth 1 -mindepth 1 -type d ! -name __pycache__` |
@@ -29,10 +30,10 @@ environment; the test populations and interpreters are not equivalent.
 | Tests with optional MuJoCo | Not measured on the same baseline | 462 passed; 44.25 s | `OPENBLAS_NUM_THREADS=1 PYTHON=<python> ./scripts/gate.sh` with `.[dev,mujoco]`; clean checkout at `e742d7b` passed 460 tests |
 | Cold import | 37.4 ms | 55–61 ms | Baseline in `audit/baseline.md`; three fresh Python processes executing `import phca`, including process startup; different Python versions, so not a speed comparison |
 
-The after wheel was built from a clean export. The packaging regression test
-`python/tests/test_packaging.py` checks that a stale ignored `build/` file is
-neither included in a wheel nor removed by the isolated build. Ignored user data,
-including the large local `logs/` directory,
+The after wheel was built from a clean export. Setuptools can include stale files
+from an existing ignored `build/` directory when installing from a dirty working
+tree; use a clean checkout for reproducible builds. This was observed locally,
+not inferred. Ignored user data, including the large local `logs/` directory,
 was not removed. Quarantining tracked artifacts does not reduce Git history.
 
 ## Verification
@@ -65,10 +66,6 @@ The complete path-by-path quarantine ledger and commit IDs are maintained in
   unused environments (`779a367`); historical docs (`ca998a8`) and tracked
   research artifacts (`2659eda`); unused evaluation utilities (`5821cdd`);
   graph and Gaussian models with their exclusive tests (`e742d7b`).
-- **Further cuts:** the continuous environment is limited to Pendulum
-  (`f460c0f`); asynchronous cycle execution (`dad4878`) and the separate
-  opt-in confidence-gated selector (`7fd5269`), test-only trace collector
-  (`2dc11d1`), and adaptive-gating machinery are quarantined.
 - **Delete outright:** no ignored local JS scaffolding or bulk logs were deleted;
   they were not tracked. Rewritten current documentation remains recoverable in
   Git history and historical documents are in the attic.
@@ -100,7 +97,7 @@ observable behavior and require decomposing interleaved branches, rewriting
 tests and re-evaluating the scientific scope rather than merely quarantining
 unreachable modules. Those cuts have not been established as safe here. The
 next work should characterize and remove unused intervention combinations,
-continue simplifying cycle dependencies in
+limit the continuous environment surface, simplify cycle dependencies in
 small tested commits, and independently review all remaining claims. A line
 count alone cannot justify silently discarding those behaviors or describing
 the result as production-ready.

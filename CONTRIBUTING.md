@@ -8,8 +8,8 @@ Run `pytest -q`, `ruff check python/ scripts/ --no-cache`, and
 `PYTHON=python ./scripts/gate.sh` before submitting changes. The gate imports
 the package, runs all collected tests and checks a wheel built from a clean
 export. Install `.[mujoco]` to exercise the optional continuous environment.
-Builds use a temporary build directory so ignored `build/` contents are not
-included in the wheel or removed from the working tree.
+Build from a clean checkout: stale ignored `build/` contents can otherwise be
+included by setuptools even when those files are no longer in the source tree.
 
 Add a failing behavior test before changing behavior. Move tests protecting
 removed functionality into `attic/` with that functionality; preserve tests of
