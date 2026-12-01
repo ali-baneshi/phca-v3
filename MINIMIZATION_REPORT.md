@@ -30,10 +30,10 @@ environment; the test populations and interpreters are not equivalent.
 | Tests with optional MuJoCo | Not measured on the same baseline | 462 passed; 44.25 s | `OPENBLAS_NUM_THREADS=1 PYTHON=<python> ./scripts/gate.sh` with `.[dev,mujoco]`; clean checkout at `e742d7b` passed 460 tests |
 | Cold import | 37.4 ms | 55–61 ms | Baseline in `audit/baseline.md`; three fresh Python processes executing `import phca`, including process startup; different Python versions, so not a speed comparison |
 
-The after wheel was built from a clean export. Setuptools can include stale files
-from an existing ignored `build/` directory when installing from a dirty working
-tree; use a clean checkout for reproducible builds. This was observed locally,
-not inferred. Ignored user data, including the large local `logs/` directory,
+The after wheel was built from a clean export. The packaging regression test
+`python/tests/test_packaging.py` checks that a stale ignored `build/` file is
+neither included in a wheel nor removed by the isolated build. Ignored user data,
+including the large local `logs/` directory,
 was not removed. Quarantining tracked artifacts does not reduce Git history.
 
 ## Verification
