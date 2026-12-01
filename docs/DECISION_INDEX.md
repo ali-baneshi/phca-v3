@@ -1,0 +1,216 @@
+# Historical decision index
+
+Status: indexes the archived decision log at `42364c3`; verified 2026-12-01.
+
+These headings locate historical decisions in the [archived log](../attic/docs/DECISIONS.md). They are not necessarily current policy. Search the log for the identifier to find an entry.
+
+- Decision D-001: G' Inference Engine — pgmpy exact junction tree for Phase 3.1
+- Decision D-002: Rust workspace with 3 crates (common, rpta, hpm-runtime)
+- Decision D-003: GridWorld state vector = 3×size² + 9 dimensions
+- Decision D-004: structlog fallback to stdlib logging
+- Decision D-005: Uniform entropy floor for Phase 3.1
+- Decision D-006: Split requirements into phase-specific files
+- Decision D-007: Python-only RBTA for Phase 3.1
+- Decision D-008: orjson with stdlib json fallback
+- Decision D-009: G' graph structure for Phase 3.1 — 10 binary nodes
+- Decision D-010: Action selection — confidence maximization as D1 proxy
+- Decision D-011: Skill compilation triggers at 0 error — Phase 3.1 limitation
+- Decision D-012: E/S-Stream feature gate via single `enabled` field (Phase 3.3a)
+- Decision D-013: TSPL configs deep-copied in __init__ to prevent test pollution (Phase 3.3a)
+- Decision D-014: Batch SQLite commits with periodic flush (Phase 3.3a)
+- Decision D-015: Pure NumPy MLP G' (Phase 3.3b)
+- Decision D-016: MLP learn() redoes forward pass with correct action (Phase 3.3b)
+- Decision D-017: MLP gradient NOT passed to TSPL (Phase 3.3b)
+- Decision D-018: HPM validation layer stripped (Phase 3.3 final)
+- Decision D-019: Dead module removal — inference.py, similarity.py (Phase 3.3 final)
+- Decision D-020: E_STREAM / S_STREAM removed (Phase 3.3 final)
+- Decision D-021: Dead function excision across 10 modules (Phase 3.3 final)
+- Decision D-022: EnvironmentProtocol decoupling (Phase 3.3 final)
+- Decision D-023: M3 SQLite abstraction deferred (Phase 3.3 final)
+- Decision D-024: MLP abstraction skipped (Phase 3.3 final)
+- Decision D-025: NaN hardening with @np.errstate raise (Phase 3.3 final)
+- Decision D-026: Benchmark runner implementation — Phase 3.3 (Issue #3 fix)
+- Decision D-027: Attention weights wired into cognitive cycle — Phase 3.3 (Issue #4 fix)
+- Decision D-028: MLP hidden_dim 32→128 — Phase 3.3 completion (Issue #1 fix)
+- Decision D-029: Error-modulated learning rate — Phase 3.3 completion (Issue #3 fix)
+- Decision D-030: MDIM target_state into action scoring — Phase 3.3 completion (Issue #4 fix)
+- Decision D-031: Consolidation facts wired into MDIM context — Phase 3.3 completion (Issue #2 fix)
+- Decision D-032: Energy bounds wired into composition tree — Phase 3.3 completion (Issue #5 fix)
+- Decision D-033: Thread-safe MetricsStore for live monitoring (Phase 3.3 monitoring)
+- Decision D-034: Curses terminal dashboard for live metrics (Phase 3.3 monitoring)
+- Decision D-035: File logging with RotatingFileHandler (Phase 3.3 monitoring)
+- Decision D-036: RBTA composition tree reads from energy_log (Phase 3.3 gap closure — A-001/A-004)
+- Decision D-037: Monitoring wired into benchmark.py (Phase 3.3 gap closure — A-002)
+- Decision D-038: Dead compute_pareto_front() call commented out (Phase 3.3 gap closure — A-005)
+- Decision D-039: SkillLibrary removed (Phase 3.3 gap closure — A-006)
+- Decision D-040: Sleep cycle (Step 20) removed (Phase 3.3 gap closure — A-008)
+- Decision D-041: Dynamic energy_cost from elapsed cycle time (Phase 3.3 gap closure — A-009)
+- Decision D-042: TSPL-E/S removed from logs and bounds (Phase 3.3 gap closure — B-001)
+- Decision D-043: attention_focus removed from MDIM context (Phase 3.3 gap closure — B-002)
+- Decision D-044: D6 empowerment blend reverted — old logic was correct (Phase 3.3 gap closure — B-003)
+- Decision D-045: Rename `phi` → `error_volatility` to stop claiming IIT (Phase 4 gap audit — G-001)
+- Decision D-046: Rename `CriticalityRegulator` → `AdaptiveParameterController` (Phase 4 gap audit — G-004)
+- Decision D-047: Unify `build_for_env`/`build_for_mujoco` → `CognitiveCycle.build(env)` (Phase 4 gap audit — G-008)
+- Decision D-048: Wire Pareto front into meta-stable drive suppression (Phase 4 gap audit — G-006/G-012)
+- Decision D-049: Goal-driven attention biasing with drive-dependent blend (Phase 4 gap audit — G-005)
+- Decision D-050: Fix stale docstrings and simplify Step 20 comment (Phase 4 gap audit — G-015/TD-012)
+- Decision D-051: Remove dead branches from _result_to_dict (Phase 4 gap audit — G-013)
+- Decision D-052: Remove unused schema_version table and migration file (Phase 4 gap audit — G-014)
+- Decision D-053: Sync TSPL skill accuracy from MLP world model (Phase 4 gap audit — G-019)
+- Decision D-054: Implement FLOP-based energy logging (Phase 4 gap audit — G-011)
+- Decision D-055: Remove online SGD from MLP, learn only from replay buffer (Phase 4 gap audit — G-017)
+- Decision D-056: Periodic VACUUM and startup integrity check for SQLite (Phase 4 gap audit — G-010)
+- Decision D-057: FLOP-based primary energy for G' (Phase 4 gap audit — AF-005)
+- Decision D-058: MC Dropout for MLP confidence (Phase 4 gap audit — AF-001)
+- Decision D-059: Closed-form Gaussian mutual information for empowerment (Phase 4 gap audit — AF-002)
+- Decision D-060: PID orthogonality uses correlation instead of covariance (C5 fix)
+- Decision D-061: Unified FLOP-based energy signal for D5 and RBTA (C3 fix)
+- Decision D-062: True vector-dominance Pareto front (C1 fix)
+- Decision D-063: Consolidation facts now modulate D3/D4 targets (C4 fix)
+- Decision D-064: MLP empowerment now uses MC Dropout Gaussian MI (C2 fix)
+- Decision D-065: Wire real model_entropy from prediction confidence (AF-001)
+- Decision D-066: Connect TSPL learned bias to MLP output (AF-002)
+- Decision D-067: Fix PID freeze reset oscillation (AF-004)
+- Decision D-068: Unify energy divisor (AF-005)
+- Decision D-069: Fix CPD multi-parent key in graph normalization (AF-003)
+- Decision D-070: Remove terminal-on-goal from GridWorld (S-006)
+- Decision D-071: Fix distance_gain for goal-state scoring — STAY preferred at goal (S-007)
+- Decision D-072: Restore MLP hidden_dim default to 128 (Principal Architect audit — PS-1)
+- Decision D-073: L2 Φ-IQ remains below 0.5 — documented exception (PS-2)
+- Decision D-074: CI dependency path and MuJoCo test isolation (TC-1, TC-2)
+- Decision D-075: CI Φ-IQ regression gate (TC-3)
+- Decision D-076: Principal Architect audit documentation sync (AD-2, DO-3, DO-4)
+- Decision D-077: Real MLP empowerment via MC-Dropout MI + correction of false closure claim (P0-1, C2/G-003)
+- Decision D-078: Fix GAP-013 empowerment-blend inversion in MDIM (P0-2)
+- Decision D-079: Commit-boundary cleanup + .gitignore (P0-3)
+- Decision D-085: Fix structlog config — drop filter_by_level with PrintLoggerFactory (GAP-002 partial)
+- Decision D-084: AD-1 Remove empty Rust workspace + untracked target/ artifacts (P1-5)
+- Decision D-082: G-010 SQLite M3 hardening — WAL checkpoint + in-memory fallback (P1-3)
+- Decision D-080: G-002 MLP epistemic confidence via MC-Dropout (P1-1)
+- Decision D-081: G-017 MLP hybrid replay schedule + unified LR (P1-2)
+- Decision D-083: F1-F19 dead-code sweep — engine grounding_level path (P1-4 / DO-5)
+- Decision D-086: L2 adaptation_speed metric alignment — max(improvement, maintenance) (Phase 4 / L2 bottleneck A1)
+- Decision D-087: Lower PGA ramp onset so the learned signal engages during measurement (Phase 4 / L2 bottleneck A2)
+- Decision D-088: TC-6 closure (pytest-mock) + 1000-cycle stability validation (Week 1)
+- Decision D-089: MuJoCo into CI + requirements + unified `--env` benchmark flag (Week 2)
+- Decision D-090: Dynamic-goal curriculum for L2 (Week 3) — gentler than rejected Iteration B
+- Decision D-091: Week 4 performance optimisations — empowerment samples 8→4 + profile + PRAGMA review
+- Decision D-092: Phase 5 Workstream A — vectorise MLP replay backward pass (gprime_learn 35.55ms→5.09ms, −85.7%)
+- Decision D-093: Phase 5 Workstream B — Reacher-v5 validation + `--env reacher` + smoke tests
+- Decision D-094: Phase 5 Workstream C — graduated dynamic-goal curriculum; every-75 validated, every-50 honestly rejected
+- Decision D-095: Phase 6 A0 — zero-trust baseline re-measurement on this machine
+- Decision D-096: Phase 6 A1 — ActionSpace type + get_action_space() plumbing
+- Decision D-097: Phase 6 A2 — continuous _select_action() MPC branch + Union action handling in step()
+- Decision D-098: Phase 6 A3 — wire Pendulum-v1 to a true continuous action space
+- Decision D-099: Phase 6 A4 — continuous-action unit tests + Gate A PASS
+- Decision D-100: Phase 6 B1 — OOD calibration curve (measured, monotonic)
+- Decision D-101: Phase 6 B2+B3 — assumption validation (A1/A3/A4/A5) + --ci flag
+- Decision D-102: Phase 6 C1 — nightly stress test + honest M3/M4 retention finding
+- Decision D-103: Phase 6 C2 — MuJoCo benchmark gate + negative self-test
+- Decision D-104: Phase 6 C3 + Gate C — `make nightly` target + end-to-end gate PASS
+- Decision D-105: Phase 6 D1–D5 — documentation overhaul + completion report
+- Decision D-106: Phase 7 A0 — zero-trust baseline re-measurement on this machine
+- Decision D-107: Phase 7 A1+A2 — Reacher-v5 continuous control + Gate A PASS
+- Decision D-110: Phase 9 Observatory schema governance
+- Decision D-111: Three-level causal behavior evidence gate
+- Decision D-108: M3 episodic VACUUM on retention soak
+- Decision D-109: M4 semantic fact cap with pruning
+- Decision D-112: L3 coverage probe + phase-aware retention gate
+- Decision D-113: Post-cap retention threshold + RBTA enforcement + A2 falsification
+- Decision D-114: Pin pgmpy 1.0.0 for numpy 1.26.4 CI compatibility
+- Decision D-115: Repo sanitization + Phase 12 session compare
+- Decision D-116: Observatory Phase 13 session anomaly detection
+- Decision D-117: Observatory Phase 14 action explainability
+- Decision D-118: Observatory Phase 15 stable observability API
+- Decision D-119: Observatory Phase 16 production hardening
+- Decision D-120: Observatory Phase 17 multi-agent Observatory
+- Decision D-121: Observatory Phase 18 interactive query
+- Decision D-122: Observatory Phase 19 scientific reproduction manifest
+- Decision D-123: Observatory Phase 20 research maturity sign-off
+- Decision D-124: Live multi-agent transport state preservation
+- Decision D-125: Supervisor recovery `crashed` status
+- Decision D-126: Observatory post-audit remediation (OBS-002–OBS-010)
+- Decision D-127: Tracked Observatory CI fixture (OBS-014)
+- Decision D-128: MuJoCo RBTA bound recalibration for CI runner variance
+- Decision D-129: MuJoCo ACTION RBTA bound recalibration (D-128 follow-up)
+- Decision D-130: MuJoCo ACTION RBTA bound recalibration (D-129 follow-up)
+- Decision D-131: Split ACTION vs ENV timing for MuJoCo RBTA (D-130 follow-up)
+- Decision D-136: A4 reformulated — "Prediction + Spatial Heuristics as a Hybrid Cognitive Map"
+- Decision D-138: PER (Prioritized Experience Replay) for M3 episodic memory
+- Decision D-139: Φ (criticality) as gradient-norm w.r.t input, replacing temporal CoV heuristic
+- Decision D-133: L3 causal gate flake — cooldown coverage probe + causal-eval RBTA (D-112 follow-up)
+- Decision D-134: Post-M3 RSS slope window + 11k nightly soak (nightly #10 FAIL)
+- Decision D-135: Environment protocol gap closure — 6 missing methods + type fix + BanditEnv guard
+- Decision D-137: L4b forgetting gate — eval start-position confound fix
+- Decision D-140: Async Two-Thread Architecture (Feature 1)
+- Decision D-141: Non-blocking pop with replay-only fallback
+- Decision D-142: RBTA total energy = E_A + E_B (sum, not max)
+- Decision D-143: Criticality Φ = input-sensitivity gradient norm (replaces temporal CoV)
+- Decision D-144: Revert `_classify_action` to count-based with severity override
+- Decision D-145: L4 eval start-position confound — full cleanup
+- Decision D-146: M3 task-aware eviction (NEW-02)
+- Decision D-147: Φ-IQ formula — remove transfer_efficiency from composite (NEW-03)
+- Decision D-148: Composition tree factory extraction (F-04)
+- Decision D-149: Complete F-04 — extract _build_hpm_spec() factory
+- Decision D-150: Fix goal_autonomy threshold to match whitepaper (F-08)
+- Decision D-151: NEW-04 — Causal gate L2/L3 FAIL at 30 seeds (persistent architectural gap)
+- Decision D-152: RBTA bound recalibration for grid >= 5
+- Decision D-153: NEW-05 confirmed — Round-1 fix traded L3 performance for L1 (Round 5 review finding)
+- D-152 Addendum: ACTION latency distribution justifying 14× headroom
+- Decision D-154: ACTION latency variance regression gate (Round 5 review, NEW-06)
+- Decision D-155: NEW-05 confirmed by targeted ablation — blended scorer causes L3 regression
+- Decision D-156: 10×10 experiment — blended scorer completely breaks PHCA; pure geometry restores it
+- D-157: Adaptive confidence-gating for the blended scorer
+- D-158: Strategic reframing — A4 as environment-dependent; GridWorld geometry as inductive bias
+- Decision D-159: Round 7 review remediation — agreement-based gating, threshold sync, README honesty (NEW-10, NEW-11, NEW-12)
+- Decision D-160: GridWorld partial observability — core viewport infrastructure + viewport causal scenarios
+- D-161 — Post-RBTA-fix re-evaluation of the blended-scorer default (Round 8 follow-up)
+- Decision D-162: Restructure nightly Makefile target to surface step failures (NEW-19)
+- Decision D-163: Gaussian CPD numerical stability — condition-number-guarded solve vs pinv
+- Decision D-164: phca_causal_eval.py gate distinguishes expected L2 failure from critical L3 regression
+- Decision D-165: Document that RBTA energy/memory/entropy bounds are estimated, not instrumented
+- Decision D-166: Document disable_blended_scorer default rationale on InterventionConfig
+- Decision D-174: Add violation-type breakdown to causal eval output (NEW-14 instrumentation)
+- Decision D-173: Regenerate CI baseline JSON with post-D-147 weights (NEW-27)
+- Decision D-170: Wire PER priority_updates into consolidation feedback loop (NEW-24)
+- Decision D-171: Fix fact_count/D4 modulation denominator to match actual supply (NEW-25)
+- Decision D-172: Fix MDIM stale prediction_error — MDIM was one cycle behind (NEW-26)
+- Decision D-168: Fix M3 PER current-task bug — PER sampled current task, not prior tasks (NEW-22)
+- Decision D-169: Fix PER negative-improvement death spiral — regressed episodes permanently excluded (NEW-23)
+- Decision D-167: Fix calibration probe to collect data from all action-selection modes
+- Decision D-175: Add logging to M3 replay short-circuit conditions
+- Decision D-176: Consolidate duplicated PER beta annealing into shared method
+- Decision D-177: Add ENV to DEFAULT_MODULE_BOUNDS — RBTA was collecting env_step timing but never checking it
+- Decision D-178: Document M3 replay every-other-cycle throttling on STEADY_STATE_GPRIME_SKIP_MOD
+- Decision D-179: Fix _action_loop RBTA sticky flags + _neutral_action + -inf best_score
+- Decision D-180: Dead _cached_confidences removal + entropy normalization fix
+- Decision D-181: Add logging to silent diagnostic fallbacks across cycle.py
+- Decision D-182: Fix _update_phi_from_gradient dead code + _cached_phi init + ENERGY_NORM_FLOPS defaults
+- Decision D-183: Remove dead _agreement_gating_triggered + assert→ValueError migration + gaussian overflow check
+- Decision D-184: Fix gaussian empty-evidence edge case (numpy 2.x compat)
+- Decision D-185: assert→ValueError migration — ASI module (noise_injector + sanitizer)
+- Decision D-186: Remove dead mdim_context keys + fix async violations_by_type gap + rationale anomalies (Phase 1a audit)
+- Decision D-187: NEW-14 — 0 RBTA violations under viewport conditions; D-160 bound-widening sufficient
+- Decision D-188: D-182 regression test — assert _cached_phi varies over 50-cycle MLP run
+- Decision D-189: CI baseline staleness guard — weight_hash in baseline JSON (D-173 thread)
+- Decision D-190: Cross-reference D-168 to F-06/D-145 in DECISIONS.md
+- Decision D-191: Phase 1c failure-pattern checklist — all 4 patterns clean, no new issues
+- Decision D-192: NEW-14 confirmed resolved — 0 RBTA violations at 15 seeds × 200 cycles × 3 viewport levels
+- Decision D-193: P1/P2 fixes — RBTA→PA confound, timing docs, frontier wall-check, PER doc, dead code
+- Decision D-194: Senior-architect remediation Waves 1–3 (honesty + path integrity + runtime)
+- D-194 addendum — eval honesty follow-up (same day)
+- D-194 addendum 2 — causal gate honesty (same day)
+- Decision D-195: Causal diagnosis track for G2-INV-05 (ablations only)
+- D-195 addendum — causal secondary PE dual-report (same day)
+- Decision D-196: Investigation closeout docs sync
+- Decision D-197: Overnight 30-seed harness confirms G2-INV-05 diagnosis
+- Decision D-198: Docs honesty sweep (living SoT + demoted bodies)
+- Decision D-199: Reliability baseline — packaging, contracts, and async snapshots
+- Decision D-200: Action-selection ground-truth audit and current-state snapshot
+- Decision D-201: Opt-in confidence-gated selector specification
+- Decision D-202: Implement confidence-gated discrete selection as opt-in
+- Decision D-203: Validate the opt-in selector without promoting it
+- Decision D-204: Persist action-selection evidence in science traces
+- Decision D-205: Make causal evidence quality explicit
+- Decision D-206: Preserve selector interventions in multi-seed benchmarks
+- Decision D-207: Keep confidence-gated selection experimental after repair validation
