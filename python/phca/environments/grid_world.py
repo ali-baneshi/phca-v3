@@ -105,7 +105,7 @@ class GridWorld:
         self.grid = np.zeros((size, size), dtype=np.int32)
 
         # Place walls
-        if obstacles is not None and len(obstacles) > 0:
+        if obstacles is not None:
             for r, c in obstacles:
                 self.grid[r, c] = self.WALL
         elif maze:

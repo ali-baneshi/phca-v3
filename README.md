@@ -5,6 +5,8 @@
 > reproducible runs: time and time-derived energy bounds are not enforced in
 > that mode. The library's default enforcer continues to check real timings.
 > Reported energy and memory are estimates, not measured physical resources.
+> Passing `obstacles=[]` to GridWorld explicitly selects a wall-free layout;
+> `obstacles=None` selects the generated layout.
 
 [![CI](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/ci.yml)
 [![Nightly](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml/badge.svg)](https://github.com/ali-baneshi/phca-v3/actions/workflows/nightly.yml)

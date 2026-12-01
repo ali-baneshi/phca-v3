@@ -12,6 +12,10 @@ from phca.environments.grid_world import GridWorld
 class TestGridWorld:
     """Test suite for GridWorld."""
 
+    def test_empty_obstacle_list_produces_no_walls(self):
+        environment = GridWorld(size=10, obstacles=[], seed=42)
+        assert not np.any(environment.grid == environment.WALL)
+
     def test_all_actions_valid(self, small_grid_world):
         """All 5 actions should execute without errors."""
         for action in range(5):
@@ -173,6 +177,7 @@ class TestGridWorldPartialObs:
                        partial_obs_radius=2)
         gw.agent_pos = (2, 2)
         gw.goal_pos = (3, 3)
+        gw._reveal_around(gw.agent_pos)
         assert gw.get_goal_position() == (3, 3)
 
     def test_observed_grid_only_contains_known_walls(self):
@@ -192,6 +197,7 @@ class TestGridWorldPartialObs:
         """relocate_goal() should reset _goal_seen under partial obs."""
         gw = GridWorld(size=5, obstacles=[], seed=42, partial_obs_radius=3)
         gw.agent_pos = (2, 2)
+        gw._reveal_around(gw.agent_pos)
         assert gw.get_goal_position() is not None
         gw.relocate_goal()
         if gw.get_goal_position() is None:
