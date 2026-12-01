@@ -61,3 +61,37 @@ def test_builder_rejects_invalid_noise_intensity():
     env = GridWorld(size=5, seed=42)
     with pytest.raises(ValueError, match="noise_intensity"):
         CognitiveCycle.build(env=env, noise_profile="gaussian", noise_intensity=1.5)
+
+
+def test_unreachable_goal_does_not_report_success():
+    env = GridWorld(size=5, obstacles=[(0, 1), (1, 0)], seed=0)
+    env.grid[env.goal_pos] = env.EMPTY
+    env.goal_pos = (0, 0)
+    env.grid[env.goal_pos] = env.GOAL
+    env.start_pos = env.agent_pos = (4, 4)
+    cycle = CognitiveCycle.build(env=env)
+    cycle.rbta.timing_independent = True
+
+    metrics = [cycle.step() for _ in range(15)]
+
+    assert not any(item.goal_reached for item in metrics)
+    assert all(np.isfinite(item.prediction_error) for item in metrics)
+
+
+def test_nan_observation_is_sanitized_before_cycle_processing(monkeypatch):
+    env = GridWorld(size=5, obstacles=[], seed=0)
+    cycle = CognitiveCycle.build(env=env)
+    cycle.rbta.timing_independent = True
+    observation = env.get_observation
+
+    def invalid_observation():
+        result = observation().copy()
+        result[0] = np.nan
+        return result
+
+    monkeypatch.setattr(env, "get_observation", invalid_observation)
+    metrics = cycle.step()
+
+    assert cycle.sanitizer.failure_count[0] == 1
+    assert np.isfinite(cycle.current_state.values).all()
+    assert np.isfinite(metrics.prediction_error)

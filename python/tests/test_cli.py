@@ -55,6 +55,12 @@ class TestRun:
         assert first["summary"] == second["summary"]
         assert first["config"] == second["config"]
 
+    def test_demo_summary_is_byte_identical_for_a_fixed_seed(self) -> None:
+        first = _phca("run", "--env", "grid", "--cycles", "100", "--seed", "0")
+        second = _phca("run", "--env", "grid", "--cycles", "100", "--seed", "0")
+        assert first.returncode == second.returncode == 0
+        assert first.stdout == second.stdout
+
     def test_reentering_one_goal_does_not_count_as_another_attempt(self, monkeypatch) -> None:
         from types import SimpleNamespace
 
