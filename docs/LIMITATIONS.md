@@ -18,7 +18,8 @@ Status: describes known limits at `42364c3`; verified 2026-12-01.
 - The demo exercises a small simulated environment. It does not establish
   performance on physical systems, robustness to arbitrary observations, or
   suitability for autonomous production use.
-- Focused tests cover an unreachable GridWorld goal and one non-finite sensor
-  reading; they do not establish robustness across all failure modes.
+- Focused tests cover an unreachable GridWorld goal, one non-finite sensor
+  reading, and a short large-grid run; they do not establish robustness across
+  all failure modes.
 - This minimization is not complete. The package retains legacy pathways and
   dependencies used by tests and optional experiments; see the audit directory.

@@ -91,7 +91,6 @@ ENERGY_NORM_FLOPS = 60_000_000.0
 
 STEADY_STATE_GPRIME_ERROR_THRESHOLD = 1.5
 STEADY_STATE_GPRIME_SKIP_MOD = 2
-# Discrete pgmpy G' only models the first N state dims (capacity/perf tradeoff).
 # Consecutive ASI SENSOR_FAILURE cycles before forcing neutral action.
 ASI_STALE_SAFE_THRESHOLD = 3
 
@@ -3436,15 +3435,14 @@ class CognitiveCycle:
         """Build a cognitive cycle for GridWorld.
 
         Thin wrapper around build() that creates a GridWorld environment.
-        Uses GridWorld-appropriate defaults: discrete G' (default),
-        standard RBTA bounds.
+        Uses the NumPy MLP world model and GridWorld-appropriate RBTA bounds.
 
         Args:
             size: GridWorld size (5, 10, or 20).
             seed: Random seed.
             state_dim: Override state dimensionality (default: auto from env).
-            use_continuous: If True, use Gaussian CPDs.
-            use_mlp: If True, use the pure-NumPy MLP world model.
+            use_continuous: Retained for compatibility; the MLP supports both spaces.
+            use_mlp: Must be True; the graph world model is archived.
             obstacles: Wall positions. If None, generates random walls.
             observers: Objects whose ``on_cycle(cycle, metrics)`` runs after each cycle.
 

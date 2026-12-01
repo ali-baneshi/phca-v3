@@ -19,9 +19,8 @@ from phca.config import StateVector
 class PredictionEngine:
     """Prediction Engine — predicts next state(s) given current state and action.
 
-    Phase 3.1: Single-model ensemble (G' Bayesian network).
-        - Calls WorldModelGPrime.predict() for each step.
-        - Confidence decays with horizon (1/horizon heuristic).
+    Uses the configured world model for each prediction step. Confidence decays
+    with horizon according to a 1/horizon heuristic.
     """
 
     def __init__(self, gprime: Any):

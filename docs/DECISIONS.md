@@ -1,6 +1,6 @@
 # Current decisions
 
-Status: describes decisions governing `42364c3`; verified 2026-12-01.
+Status: describes decisions governing `e742d7b`; verified 2026-12-01.
 
 - Default GridWorld control uses geometry; the learned selector is experimental.
 - NumPy is the sole hard runtime dependency. The MLP is the supported predictor;

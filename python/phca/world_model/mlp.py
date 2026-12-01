@@ -207,10 +207,7 @@ def apply_grid_rbta_bounds(
 
 
 class WorldModelMLP:
-    """MLP-based world model replacing Gaussian G'.
-
-    Interface-compatible with WorldModelGPrime.predict() and learn(),
-    so the cognitive cycle requires no structural changes.
+    """NumPy MLP world model used by the cognitive cycle.
 
     Attributes:
         state_dim: Dimensionality of state vectors.

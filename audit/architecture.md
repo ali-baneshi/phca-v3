@@ -1,5 +1,7 @@
 # Architecture as implemented
 
+Status: historical audit at `f692fac` and `b5b9e25`, recorded before minimization; see `docs/ARCHITECTURE.md` for current behavior.
+
 Verified against `f692fac` + the warm-up fix (`b5b9e25`). Diagrams and README
 descriptions were not used as evidence; every edge below was read from imports
 or call sites.

@@ -61,6 +61,18 @@ class TestRun:
         assert first.returncode == second.returncode == 0
         assert first.stdout == second.stdout
 
+    def test_short_large_grid_run(self) -> None:
+        proc = _phca("run", "--size", "20", "--cycles", "3", "--seed", "0")
+        assert proc.returncode == 0, proc.stderr
+        assert "size=20" in proc.stdout
+        assert "cycles=3" in proc.stdout
+
+    def test_large_grid_run_produces_a_summary(self) -> None:
+        proc = _phca("run", "--env", "grid", "--size", "20", "--cycles", "5", "--seed", "0")
+        assert proc.returncode == 0, proc.stderr
+        assert "size=20" in proc.stdout
+        assert "cycles=5" in proc.stdout
+
     def test_reentering_one_goal_does_not_count_as_another_attempt(self, monkeypatch) -> None:
         from types import SimpleNamespace
 
