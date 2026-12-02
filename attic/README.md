@@ -14,6 +14,16 @@ it is part of the product.
 Nothing outside `attic/` may import from it. Restoring an item means moving it
 back with `git mv` and re-adding its dependencies and tests.
 
+## v0.2 additions (2026-12-02)
+
+Archived while reducing the supported surface. Each entry names what was
+removed, why, and how to recover the code.
+
+| Path | Why removed | Replacement | Recovery |
+|---|---|---|---|
+| `python/phca/core/cycle_async_methods.py` | Experimental threaded action/learning loops; no entry point enabled them and one test set `_async_mode` directly | The synchronous `step()` loop | Removed in the same commit as this row; `git show <sha>^:python/phca/core/cycle.py` |
+| `python/phca/core/tests/test_cycle_async_only.py` | Tested only the archived threads | — | Same commit |
+
 ## Ledger
 
 | Path | Why removed | Replacement | Commit |
