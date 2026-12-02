@@ -1,0 +1,485 @@
+{
+ "actions": [
+  3,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "attempts": [
+  {
+   "arrival_cycle": null,
+   "cycles": 20,
+   "goal": [
+    4,
+    4
+   ],
+   "status": "timeout"
+  },
+  {
+   "arrival_cycle": null,
+   "cycles": 20,
+   "goal": [
+    6,
+    5
+   ],
+   "status": "timeout"
+  },
+  {
+   "arrival_cycle": null,
+   "cycles": 20,
+   "goal": [
+    6,
+    8
+   ],
+   "status": "timeout"
+  }
+ ],
+ "case": {
+  "cycles": 60,
+  "relocate_goal_every": 20,
+  "seed": 0,
+  "selector": "learned",
+  "size": 10
+ },
+ "goal_latencies": [],
+ "goal_reached": [
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false
+ ],
+ "prediction_error": [
+  7.087600231170654,
+  8.392619132995605,
+  6.315030097961426,
+  7.73461389541626,
+  7.3498921394348145,
+  6.609707832336426,
+  6.2821149826049805,
+  6.903532028198242,
+  6.351347923278809,
+  5.440528392791748,
+  5.738656997680664,
+  3.4416065216064453,
+  3.4321985244750977,
+  3.189856767654419,
+  3.1061015129089355,
+  3.109595775604248,
+  3.154481887817383,
+  3.567595958709717,
+  3.582916259765625,
+  3.6099681854248047,
+  5.896564483642578,
+  5.316716194152832,
+  6.486891269683838,
+  5.559645652770996,
+  7.158791542053223,
+  6.384297847747803,
+  7.3167314529418945,
+  6.045721054077148,
+  6.3894124031066895,
+  5.5059099197387695,
+  5.193185806274414,
+  5.2909836769104,
+  5.889519214630127,
+  5.4885406494140625,
+  4.458685874938965,
+  4.269836902618408,
+  2.7887940406799316,
+  2.565497875213623,
+  2.692005157470703,
+  2.3906517028808594,
+  3.4517970085144043,
+  4.476778030395508,
+  3.771331310272217,
+  3.4394233226776123,
+  3.0590639114379883,
+  3.1096625328063965,
+  2.7799248695373535,
+  2.9948842525482178,
+  2.5917811393737793,
+  3.615230083465576,
+  2.574004650115967,
+  2.6526472568511963,
+  2.6161842346191406,
+  3.221975803375244,
+  3.2007358074188232,
+  3.0673937797546387,
+  2.99570369720459,
+  2.0197982788085938,
+  2.7615368366241455,
+  2.6036953926086426
+ ],
+ "rbta_actions": [
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "INTERRUPT",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "CONTINUE",
+  "CONTINUE",
+  "CONTINUE",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "INTERRUPT",
+  "CONTINUE",
+  "INTERRUPT",
+  "INTERRUPT"
+ ],
+ "selector_modes": [
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored",
+  "prediction_scored"
+ ],
+ "violation_types": [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {
+   "ENTROPY": 1
+  },
+  {},
+  {},
+  {},
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {},
+  {},
+  {},
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 2
+  },
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  },
+  {},
+  {
+   "ENTROPY": 1
+  },
+  {
+   "ENTROPY": 1
+  }
+ ]
+}
