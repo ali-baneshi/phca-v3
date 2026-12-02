@@ -38,16 +38,22 @@ def _result(tmp_path: Path, name: str = "r.json") -> dict:
 class TestRun:
     def test_run_writes_result_with_documented_schema(self, tmp_path: Path) -> None:
         result = _result(tmp_path)
-        assert result["schema"] == "phca.result.v2"
+        assert result["schema"] == "phca.result.v3"
         assert result["command"] == "run"
         assert result["config"]["env"] == "grid"
         assert result["config"]["cycles"] == 30
         assert result["config"]["resource_policy"] == "timing-independent"
+        assert result["config"]["tie_policy"] == "defer"
+        assert set(result["environment"]) == {"phca", "python", "numpy", "platform"}
         summary = result["summary"]
         assert summary["cycles"] == 30
         assert sum(summary["action_counts"].values()) == 30
         assert sum(summary["selector_mode_counts"].values()) == 30
         assert summary["first_goal_cycle"] is not None
+        assert summary["successes"] + summary["timeouts"] + summary["censored"] == (
+            summary["attempts_total"]
+        )
+        assert sum(summary["violations_by_type"].values()) == summary["violations_total"]
 
     def test_run_is_deterministic_for_a_fixed_seed(self, tmp_path: Path) -> None:
         first = _result(tmp_path, "a.json")
@@ -100,10 +106,41 @@ class TestRun:
         assert "first goal" in loud.stdout.lower()
         assert "latency" not in loud.stdout.lower()
         assert "timing-independent" in loud.stdout
+        assert "wall-clock time and time-derived energy are not checked" in loud.stdout
 
         quiet = _phca("run", "--cycles", "8", "--seed", "0", "--quiet")
         assert quiet.returncode == 0, quiet.stderr
         assert quiet.stdout.strip() == ""
+
+    def test_violations_are_reported_by_type(self, tmp_path: Path) -> None:
+        path = tmp_path / "relocate.json"
+        proc = _phca("run", "--cycles", "60", "--seed", "0", "--relocate-goal-every", "25",
+                     "--out", str(path))
+        assert proc.returncode == 0, proc.stderr
+        summary = json.loads(path.read_text())["summary"]
+        assert summary["violations_total"] > 0
+        assert set(summary["violations_by_type"]) == {"ENTROPY"}
+        assert "ENTROPY" in proc.stdout
+
+    def test_random_selector_is_a_seeded_control(self, tmp_path: Path) -> None:
+        first = tmp_path / "a.json"
+        second = tmp_path / "b.json"
+        for path in (first, second):
+            proc = _phca("run", "--cycles", "40", "--seed", "3", "--selector", "random",
+                         "--quiet", "--out", str(path))
+            assert proc.returncode == 0, proc.stderr
+        a = json.loads(first.read_text())["summary"]
+        b = json.loads(second.read_text())["summary"]
+        assert a == b
+        assert a["selector_mode_counts"] == {"uniform_random": 40}
+        assert len(a["action_counts"]) > 1
+
+    def test_partial_observability_is_selectable(self, tmp_path: Path) -> None:
+        path = tmp_path / "partial.json"
+        proc = _phca("run", "--size", "10", "--cycles", "20", "--seed", "0",
+                     "--partial-obs-radius", "2", "--quiet", "--out", str(path))
+        assert proc.returncode == 0, proc.stderr
+        assert json.loads(path.read_text())["config"]["partial_obs_radius"] == 2
 
     def test_relocating_goals_records_one_latency_per_goal(self, tmp_path: Path) -> None:
         path = tmp_path / "relocate.json"
@@ -136,6 +173,12 @@ class TestArgumentValidation:
             ["run", "--env", "lunar-lander"],
             ["run", "--selector", "oracle"],
             ["run", "--size", "7"],
+            ["run", "--tie-policy", "lowest"],
+            ["run", "--partial-obs-radius", "0"],
+            ["run", "--env", "pendulum", "--selector", "learned"],
+            ["bench", "--selectors", "geometry,oracle"],
+            ["bench", "--seeds", "3-1"],
+            ["bench", "--seeds", "0,0"],
         ],
     )
     def test_invalid_arguments_exit_2(self, args: list[str]) -> None:
@@ -223,6 +266,27 @@ class TestReplay:
         assert proc.returncode == 0, proc.stderr
         assert "legacy" in proc.stdout.lower()
 
+    def test_replay_states_that_it_does_not_execute(self, tmp_path: Path) -> None:
+        _result(tmp_path)
+        proc = _phca("replay", "--session", str(tmp_path / "r.json"))
+        assert proc.returncode == 0, proc.stderr
+        assert "not re-executed" in proc.stdout
+
+    def test_v2_result_without_new_fields_still_replays(self, tmp_path: Path) -> None:
+        result = _result(tmp_path)
+        result["schema"] = "phca.result.v2"
+        result.pop("environment")
+        for key in ("violations_by_type", "tied_score_cycles", "successes", "timeouts",
+                    "censored", "attempts_total"):
+            result["summary"].pop(key)
+        for key in ("tie_policy", "model_input", "partial_obs_radius"):
+            result["config"].pop(key)
+        path = tmp_path / "v2.json"
+        path.write_text(json.dumps(result))
+        proc = _phca("replay", "--session", str(path))
+        assert proc.returncode == 0, proc.stderr
+        assert "phca.result.v2" in proc.stdout
+
 
 def test_cli_import_loads_no_gui_or_graph_stack() -> None:
     env = os.environ.copy()
@@ -283,3 +347,51 @@ class TestReplacedHarnessGuarantees:
         rows = {r["selector"]: r for r in json.loads(path.read_text())["rows"]}
         assert "pure_geometry_ablation" in rows["geometry"]["selector_mode_counts"]
         assert "prediction_scored" in rows["learned"]["selector_mode_counts"]
+
+    def test_bench_pairs_selectors_against_geometry(self, tmp_path: Path) -> None:
+        path = tmp_path / "bench.json"
+        proc = _phca(
+            "bench", "--sizes", "5", "--seeds", "0-2", "--selectors", "geometry,random",
+            "--cycles", "50", "--relocate-goal-every", "25", "--quiet", "--out", str(path),
+        )
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(path.read_text())
+        assert result["config"]["seeds"] == [0, 1, 2]
+        rows = result["rows"]
+        assert len(rows) == 6
+        by_seed: dict = {}
+        for row in rows:
+            by_seed.setdefault(row["seed"], []).append(row)
+        for pair in by_seed.values():
+            assert pair[0]["attempt_goals"] == pair[1]["attempt_goals"]
+        aggregate = {entry["selector"]: entry for entry in result["aggregate"]}
+        assert "paired_vs_geometry" not in aggregate["geometry"]
+        paired = aggregate["random"]["paired_vs_geometry"]
+        geometry = {row["seed"]: row["successes"] for row in rows if row["selector"] == "geometry"}
+        expected = sum(row["successes"] - geometry[row["seed"]]
+                       for row in rows if row["selector"] == "random") / 3
+        assert abs(paired["mean_success_difference"] - expected) < 1e-9
+        low, high = paired["ci95"]
+        assert low <= paired["mean_success_difference"] <= high
+
+    def test_bench_output_is_deterministic(self, tmp_path: Path) -> None:
+        outputs = []
+        for name in ("a.json", "b.json"):
+            path = tmp_path / name
+            proc = _phca("bench", "--sizes", "5", "--seeds", "0,1", "--selectors",
+                         "geometry,learned,random", "--cycles", "30", "--quiet",
+                         "--out", str(path))
+            assert proc.returncode == 0, proc.stderr
+            payload = json.loads(path.read_text())
+            outputs.append((payload["rows"], payload["aggregate"]))
+        assert outputs[0] == outputs[1]
+
+
+def test_pendulum_summary_omits_grid_concepts() -> None:
+    pytest.importorskip("gymnasium")
+    pytest.importorskip("mujoco")
+    proc = _phca("run", "--env", "pendulum", "--cycles", "3", "--seed", "0")
+    assert proc.returncode == 0, proc.stderr
+    assert "env=pendulum" in proc.stdout
+    for grid_only in ("size=", "selector=", "first goal", "attempts", "tied scores"):
+        assert grid_only not in proc.stdout

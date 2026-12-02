@@ -3499,6 +3499,7 @@ class CognitiveCycle:
         obstacles: Optional[List[tuple]] = None,
         action_slip: float = 0.0,
         maze: bool = False,
+        partial_obs_radius: Optional[int] = None,
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
@@ -3517,6 +3518,8 @@ class CognitiveCycle:
             use_continuous: Retained for compatibility; the MLP supports both spaces.
             use_mlp: Must be True; the graph world model is archived.
             obstacles: Wall positions. If None, generates random walls.
+            partial_obs_radius: If set, the agent sees walls and the goal only
+                within this Manhattan distance. ``None`` means full observability.
             observers: Objects whose ``on_cycle(cycle, metrics)`` runs after each cycle.
 
         Returns:
@@ -3528,6 +3531,7 @@ class CognitiveCycle:
             seed=seed,
             action_slip=action_slip,
             maze=maze,
+            partial_obs_radius=partial_obs_radius,
         )
         env_state_dim = env.get_state_dim()
         if state_dim is not None:
