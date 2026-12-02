@@ -39,6 +39,9 @@ DESYNC_STAGE_ORDER = [
 # Note: feedback (PEU/TSPL/learn) runs after action because it needs the env
 # transition. Desync swaps regulation before prediction only (see cycle.py).
 
+TIE_POLICIES = ("defer", "random", "first")
+TIE_TOLERANCE = 1e-9
+
 
 @dataclass
 class InterventionConfig:
@@ -83,6 +86,19 @@ class InterventionConfig:
     resource_policy: str = "time"  # time | energy | memory
     prediction_mode: str = "normal"  # normal | zero | scramble
     rbta_energy_scale: float = 1.0  # <1 tightens energy bounds for RBTA variants
+    # How to choose when candidate scores are equal within TIE_TOLERANCE.
+    # "first" reproduces the historical index-order behaviour, which always
+    # selected MOVE_N on flat scores; "random" samples among the tied
+    # candidates from a per-cycle seeded RNG; "defer" falls back to the
+    # geometric planner when one exists.
+    tie_policy: str = "defer"
+    random_selector: bool = False
+
+    def __post_init__(self) -> None:
+        if self.tie_policy not in TIE_POLICIES:
+            raise ValueError(
+                f"tie_policy must be one of {TIE_POLICIES}, got {self.tie_policy!r}"
+            )
 
     def apply_causal_fairness(self) -> "InterventionConfig":
         """Bypass GridWorld task_lock and planning heuristics for causal tests."""
@@ -158,6 +174,8 @@ class InterventionConfig:
             resource_policy=d.get("resource_policy", "time"),
             prediction_mode=d.get("prediction_mode", "normal"),  # normal | zero | scramble
             rbta_energy_scale=float(d.get("rbta_energy_scale", 1.0)),
+            tie_policy=d.get("tie_policy", "defer"),
+            random_selector=bool(d.get("random_selector", False)),
         )
         if causal_fair or not cfg.enable_prediction or cfg.minimal_cycle:
             cfg.apply_causal_fairness()

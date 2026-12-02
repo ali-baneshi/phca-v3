@@ -66,7 +66,11 @@ from phca.environments.grid_world import GridWorld
 from phca.environments.protocol import EnvironmentProtocol, validate_environment
 from phca.asi.noise_injector import NoiseInjector
 from phca.asi.adapter import GroundingAdapter
-from phca.evaluation.interventions import DESYNC_STAGE_ORDER, InterventionConfig
+from phca.evaluation.interventions import (
+    DESYNC_STAGE_ORDER,
+    TIE_TOLERANCE,
+    InterventionConfig,
+)
 from phca.evaluation.trace import TraceCollector
 
 
@@ -684,7 +688,9 @@ class CognitiveCycle:
                     )
                     confidence = 0.0
                 elif self.interventions.prediction_mode == "scramble":
-                    perm = np.random.permutation(len(predicted.values))
+                    perm = self._cycle_rng(int(self.cycle_count) * 1009 + 5).permutation(
+                        len(predicted.values)
+                    )
                     predicted = StateVector(
                         values=predicted.values[perm],
                         precision=predicted.precision,
@@ -1965,6 +1971,22 @@ class CognitiveCycle:
             self.last_candidate_scores = []
             return self.env.stay_action
 
+        if self.interventions.random_selector:
+            rng = self._cycle_rng(int(self.cycle_count) * 977 + 13)
+            pick = int(rng.randint(0, self.env.action_space_size))
+            self.last_action_rationale = self._finalize_action_rationale({
+                "explored": True, "eps": 1.0,
+                "goal_id": int(self.current_goal.drive_id) if self.current_goal else 1,
+                "continuous": False, "best_score": None,
+                "k_candidates": int(self.env.action_space_size),
+                "chosen_idx": pick, "task_lock": bool(self._task_lock),
+                "selector_mode": "uniform_random",
+                "tie_break": {"policy": "n/a", "tied_count": 0, "tied_actions": []},
+                "relevant_fact_ids": [f.fact_id for f in self._relevant_facts],
+            }, decision_reason="uniform_random")
+            self.last_candidate_scores = []
+            return pick
+
         goal = self.current_goal
         goal_id = goal.drive_id if goal else 1
         target = goal.target_state if goal else None
@@ -2107,7 +2129,8 @@ class CognitiveCycle:
         best_score = -float("inf")
         action_confidences = []
         scores_per_action = [0.0] * self.env.action_space_size
-        best_components: dict = {}
+        components_by_action: dict = {}
+        scored_indices: list = []
 
         candidate_indices = range(self.env.action_space_size)
         if self._rbta_action_candidate_limit is not None:
@@ -2124,6 +2147,21 @@ class CognitiveCycle:
                 predicted, confidence = self.engine.predict(
                     self.current_state, horizon=1,
                 )
+                # Null control for "did the prediction content help?": permute the
+                # predicted vector with a seeded per-(cycle, action) RNG. The
+                # historical implementation used the global numpy RNG and only
+                # scrambled the pre-action prediction, never the candidate
+                # scoring, so it was neither reproducible nor a valid control.
+                if self.interventions.prediction_mode == "scramble":
+                    perm = self._cycle_rng(
+                        int(self.cycle_count) * 1009 + int(action_idx) * 37 + 5
+                    ).permutation(len(predicted.values))
+                    predicted = StateVector(
+                        values=predicted.values[perm],
+                        precision=predicted.precision,
+                        timestamp=predicted.timestamp,
+                        grounding_level=predicted.grounding_level,
+                    )
                 action_confidences.append(confidence)
 
                 distance_gain = self._compute_distance_gain(action_idx)
@@ -2167,10 +2205,8 @@ class CognitiveCycle:
                     score += w_geo * (1.0 - float(distance_gain))
 
                 scores_per_action[action_idx] = float(score)
-                if score > best_score:
-                    best_score = score
-                    best_action = action_idx
-                    best_components = {
+                scored_indices.append(int(action_idx))
+                components_by_action[int(action_idx)] = {
                         "distance_gain": float(distance_gain),
                         "pga": float(pga),
                         "confidence": float(conf),
@@ -2183,6 +2219,43 @@ class CognitiveCycle:
                 _log(logger, "warning", "action_selection.predict_failed",
                      error=str(e))
                 continue
+
+        # A flat score vector means the model expresses no preference between
+        # candidates. Choosing by iteration order then silently means "MOVE_N",
+        # which walked the agent into the north wall on most 10x10 cycles.
+        # Resolve ties explicitly instead.
+        if scored_indices:
+            best_score = max(scores_per_action[i] for i in scored_indices)
+            tied = [
+                i for i in scored_indices
+                if best_score - scores_per_action[i] <= TIE_TOLERANCE
+            ]
+            policy = self.interventions.tie_policy
+            if len(tied) == 1:
+                best_action = int(tied[0])
+            elif policy == "defer" and geo_action is not None:
+                best_action = int(geo_action)
+            elif policy == "random":
+                tie_rng = self._cycle_rng(int(self.cycle_count) * 131 + 17)
+                best_action = int(tied[int(tie_rng.randint(0, len(tied)))])
+            else:
+                best_action = int(tied[0])
+            best_components = dict(components_by_action.get(best_action, {}))
+            best_components["tie_break"] = {
+                "policy": policy,
+                "tied_count": len(tied),
+                "tied_actions": tied,
+            }
+        else:
+            best_action = int(self.env.stay_action)
+            best_score = None
+            best_components = {
+                "tie_break": {
+                    "policy": self.interventions.tie_policy,
+                    "tied_count": 0,
+                    "tied_actions": [],
+                }
+            }
 
         self.last_candidate_scores = scores_per_action
 
