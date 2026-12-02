@@ -45,13 +45,12 @@ def test_core_import_does_not_load_gui_stack():
 def test_declared_runtime_dependencies_are_numpy_only():
     """The core runs on numpy alone; everything else is an optional extra."""
     import re
+    import tomllib
 
-    text = (_REPO / "pyproject.toml").read_text(encoding="utf-8")
-    block = re.search(r"^dependencies = \[(.*?)\]", text, re.S | re.M)
-    assert block is not None
+    with (_REPO / "pyproject.toml").open("rb") as handle:
+        dependencies = tomllib.load(handle)["project"]["dependencies"]
     names = {
-        re.split(r"[<>=!~\[ ]", item.strip().strip('"'))[0].lower()
-        for item in block.group(1).split(",")
-        if item.strip()
+        re.split(r"[<>=!~\[; ]", requirement.strip())[0].lower()
+        for requirement in dependencies
     }
     assert names == {"numpy"}, names

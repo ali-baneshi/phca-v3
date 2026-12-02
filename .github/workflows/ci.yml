@@ -27,18 +27,10 @@ jobs:
           python -c "import phca; print(phca.__version__)"
           phca run --cycles 20 --seed 0 --quiet --out /tmp/r.json
           python -c "import json; d=json.load(open('/tmp/r.json')); assert d['schema']=='phca.result.v2'"
-      - name: Wheel must not ship tests, attic, logs, docs, or monitoring
+      - name: Offline gate (import, both wheel builds, wheel contents)
         run: |
-          pip wheel . --no-deps -w /tmp/whl >/dev/null
-          python - <<'PY'
-          import glob, zipfile, sys
-          names = zipfile.ZipFile(glob.glob('/tmp/whl/*.whl')[0]).namelist()
-          bad = [n for n in names if '/tests/' in n or n.startswith(('attic/', 'logs/', 'docs/'))
-                 or '/monitoring/' in n]
-          if bad:
-              print(f"unwanted wheel entries: {bad[:5]}", file=sys.stderr)
-              sys.exit(1)
-          PY
+          pip install "setuptools>=77"
+          PYTHON=python ./scripts/gate.sh --fast
 
   lint:
     runs-on: ubuntu-latest

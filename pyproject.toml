@@ -1,19 +1,20 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "phca"
 version = "0.1.0"
-description = "Predictive Hierarchical Cognitive Architecture research prototype"
+description = "Predictive cognitive-cycle research prototype"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = {file = "LICENSE"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     {name = "PHCA contributors"},
 ]
 dependencies = [
-    "numpy==1.26.4",
+    "numpy>=1.26.4,<3",
 ]
 
 [project.optional-dependencies]
@@ -33,6 +34,10 @@ phca = "phca.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "python"}
+# The package ships Python modules only. Without this, a stale ignored
+# python/phca.egg-info/SOURCES.txt makes setuptools add test modules to the
+# wheel as package data.
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["python"]
