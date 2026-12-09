@@ -1,10 +1,8 @@
-"""
-PHCA v3.0 — Predictive Hierarchical Cognitive Architecture.
+"""Predictive Hierarchical Cognitive Architecture research prototype.
 
-A formally specified, resource-bounded cognitive architecture for
-continual learning, intrinsic motivation, and self-regulated autonomous agents.
-
-See docs/ for the architectural specification and implementation plan.
+Provides a synchronous cognitive cycle, a NumPy world model, and GridWorld
+experiments through the CLI. Direct library paths are experimental; the project
+does not establish general intelligence or production safety.
 """
 
 from importlib.metadata import PackageNotFoundError, version

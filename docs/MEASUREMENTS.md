@@ -96,7 +96,7 @@ other recorded conditions. The artifact records every effective option.
 
 Artifact: `audit/measurements/pre-correction-v4.json`. Its source fingerprint
 was `728be0c543208f2756e6d8c7ed1c86c68b17745f9c4eb8e56774db19c1d23004`.
-From a disposable copy of the current source, first apply
+From a disposable Git export of commit `40f5507`, first apply
 `git apply audit/measurements/measured-source.patch`, then apply
 `git apply audit/measurements/pre-correction.patch` to reconstruct that source.
 The first patch restores the docstrings present at measurement time; the
@@ -120,11 +120,17 @@ the 36 active package Python files, excluding tests, had source fingerprint
 `57fb30f7a6be88f01aba6f37d72ef0049b872a04654f58e00f96f88b6a5b10d1`.
 The fingerprint hashes each sorted repository-relative path, a NUL byte and
 the file contents in sequence. Three misleading docstrings were corrected
-after the runs; the current source fingerprint on 2026-12-09 is
+after the runs; the source fingerprint at commit `40f5507` is
 `f6c4c22ce5f653aff08cda5bb1c11ecd293234ee304951458a5da6c06c42e14e`.
 The checked-in `audit/measurements/measured-source.patch` restores those
-docstrings in a disposable source copy and reconstructs the measured
-fingerprint exactly. No self-referential commit hash is required.
+docstrings in an export of that commit and reconstructs the measured
+fingerprint exactly. For example, from this repository:
+
+```sh
+work=$(mktemp -d)
+git archive 40f55071ff72f5521495c17281051e2dd4aed936 | tar -x -C "$work"
+(cd "$work" && git apply audit/measurements/measured-source.patch)
+```
 
 | Condition | Geometry | Learned, defer | Random |
 |---|---:|---:|---:|
@@ -176,17 +182,14 @@ for policy in first random; do
 done
 ```
 
-To check the fingerprint in a Git working tree, run:
+To check the fingerprint, run the following Python from the disposable export:
 
 ```python
-import hashlib, pathlib, subprocess
+import hashlib, pathlib
 root = pathlib.Path.cwd()
-names = subprocess.check_output([
-    "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"
-]).decode().split("\0")
-files = sorted(name for name in names if name.startswith("python/phca/")
-               and name.endswith(".py") and "/tests/" not in name
-               and (root / name).is_file())
+files = sorted(path.relative_to(root).as_posix()
+               for path in (root / "python/phca").rglob("*.py")
+               if "tests" not in path.relative_to(root).parts)
 digest = hashlib.sha256()
 for name in files:
     digest.update(name.encode() + b"\0" + (root / name).read_bytes())
