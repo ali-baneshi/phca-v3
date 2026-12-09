@@ -25,6 +25,12 @@ removed, why, and how to recover the code.
 | `python/phca/core/cycle_async_methods.py` | Experimental threaded action/learning loops; no entry point enabled them and one test set `_async_mode` directly | The synchronous `step()` loop | Removed in the same commit as this row; `git show <sha>^:python/phca/core/cycle.py` |
 | `python/phca/core/tests/test_cycle_async_only.py` | Tested only the archived threads | — | Same commit |
 
+## Reference-scope removals (2026-12-09)
+
+| Path | Why removed | Replacement and recovery |
+|---|---|---|
+| `reproduce_manifest.json`, `benchmarks/async_vs_sync_validation.json` | Historical manifest refers to removed scripts and requirements; the async comparison covers an archived cycle | Kept as historical evidence only. Current verification uses `scripts/gate.sh` and the measurements in `docs/MEASUREMENTS.md`. |
+
 Five `*_before_graph_cut.py` test snapshots were removed from the checkout
 after comparing each byte-for-byte with its original at `e742d7b^`. Recover a
 snapshot, for example, with `git show e742d7b^:python/phca/core/tests/test_cycle.py`.
