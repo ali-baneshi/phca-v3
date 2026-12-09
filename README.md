@@ -45,6 +45,11 @@ and goal schedule. It reports first arrivals, timeouts and incomplete attempts;
 mean arrival time is conditional on success. Details and reproducible commands
 are in [the demo guide](docs/DEMO.md).
 
+A [preregistered comparison](docs/PREREGISTRATION.md) on the radius-2 grid
+found 50/240 successes for the learned controller and 212/240 for geometry.
+See the [findings and raw evidence](docs/RESULTS.md) for the paired interval,
+fallbacks, limitations and reproduction steps.
+
 ## What is included
 
 - A synchronous perception, prediction, action, learning and regulation cycle.
