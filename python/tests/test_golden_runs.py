@@ -24,7 +24,7 @@ import pytest
 
 from phca import cli
 
-GOLDEN_DIR = Path(__file__).resolve().parent / "golden"
+GOLDEN_DIR = Path(os.environ.get("PHCA_GOLDEN_DIR", Path(__file__).resolve().parent / "golden"))
 CYCLES = 60
 RELOCATE_EVERY = 20
 PE_REL_TOL = 1e-3

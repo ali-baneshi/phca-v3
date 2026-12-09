@@ -110,22 +110,3 @@ class TestIT31_RBTAEnforcement:
         for _ in range(5):
             metrics = cycle.step()
             assert metrics.rbta_action is not None
-
-
-class TestIT31_SkillCompilation:
-    """IT-3.1-5: P-Stream skill compilation through cycle."""
-
-    def test_cycle_does_not_interfere_with_skill(self):
-        """Running cycles should not cause errors in skill state."""
-        cycle = CognitiveCycle.build_for_env(size=5, seed=42)
-        cycle.run(n_cycles=20)
-        assert cycle.tspl.skill_compiled is not None
-        assert isinstance(cycle.tspl.skill_accuracy, float)
-        assert 0.0 <= cycle.tspl.skill_accuracy <= 1.0
-
-    def test_run_resets_skill_state_on_rebuild(self):
-        """Fresh cycle should have clean skill state."""
-        cycle1 = CognitiveCycle.build_for_env(size=5, seed=42)
-        cycle1.run(n_cycles=10)
-        cycle2 = CognitiveCycle.build_for_env(size=5, seed=42)
-        assert cycle2.tspl.skill_compiled is False or cycle2.tspl.compiled_skill_ids == []

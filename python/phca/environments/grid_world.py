@@ -89,8 +89,9 @@ class GridWorld:
             seed: Random seed for reproducibility.
             action_slip: Probability [0,1] that action is replaced with STAY.
             maze: If True, generate maze-like walls instead of random density.
-            partial_obs_radius: If set (>0), agent only sees walls/goal within this
-                Manhattan distance. None = full observability (default).
+            partial_obs_radius: If set (>0), walls are remembered within a square
+                radius and the goal becomes known within Manhattan distance. The
+                local 3x3 view remains visible. None gives full observability.
         """
         if size not in (5, 10, 20):
             raise ValueError(f"size must be 5, 10, or 20, got {size}")

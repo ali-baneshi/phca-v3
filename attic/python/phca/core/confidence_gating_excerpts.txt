@@ -1,0 +1,307 @@
+These are excerpts from python/phca/core/cycle.py at 1e9d590, kept for
+historical examination. They are not a standalone Python module. Recover the
+complete original context with git show 1e9d590:python/phca/core/cycle.py.
+
+Confidence-gated helper methods
+===============================
+
+    def _record_confidence_gated_outcome(
+        self,
+        goal_reached: bool,
+        rationale: Optional[dict],
+    ) -> None:
+        """Record realized outcomes for the explicit confidence-gated mode."""
+        if not self.interventions.confidence_gated_selector or not rationale:
+            return
+        mode = str(rationale.get("selector_mode") or "")
+        if mode == "confidence_gated_prediction":
+            bucket = "prediction"
+        elif mode in {
+            "confidence_gated_warmup",
+            "confidence_gated_geometry",
+            "confidence_gated_fallback",
+        }:
+            bucket = "geometry"
+        else:
+            return
+        values = self._confidence_gated_outcomes[bucket]
+        values.append(bool(goal_reached))
+        window = max(1, int(self.interventions.confidence_gated_window))
+        del values[:-window]
+        self._update_confidence_gated_fallback()
+
+    def _update_confidence_gated_fallback(self) -> None:
+        """Activate sticky geometry fallback when prediction underperforms."""
+        if not self.interventions.confidence_gated_selector:
+            return
+        minimum = max(1, int(self.interventions.confidence_gated_min_samples))
+        prediction = self._confidence_gated_outcomes["prediction"]
+        geometry = self._confidence_gated_outcomes["geometry"]
+        if len(prediction) < minimum or len(geometry) < minimum:
+            return
+        prediction_rate = float(np.mean(prediction))
+        geometry_rate = float(np.mean(geometry))
+        self._confidence_gated_last_rates = {
+            "prediction": prediction_rate,
+            "geometry": geometry_rate,
+        }
+        if prediction_rate < geometry_rate and not self._confidence_gated_fallback_active:
+            self._confidence_gated_fallback_active = True
+            _log(
+                logger,
+                "warning",
+                "action_selection.confidence_gated_fallback",
+                prediction_success_rate=prediction_rate,
+                geometry_success_rate=geometry_rate,
+                window=max(len(prediction), len(geometry)),
+            )
+
+    def _confidence_gated_geometry_action(
+        self,
+        geo_action: int,
+        goal_id: int,
+        eps: float,
+        *,
+        mode: str,
+        reason: str,
+        confidence: Optional[float] = None,
+    ) -> int:
+        """Return geometry with explicit confidence-gated rationale."""
+        scores = self._geometry_candidate_scores()
+        rationale = {
+            "explored": False,
+            "eps": float(eps),
+            "goal_id": int(goal_id),
+            "continuous": False,
+            "best_score": float(scores[int(geo_action)]) if scores else None,
+            "k_candidates": int(self.env.action_space_size),
+            "chosen_idx": int(geo_action),
+            "task_lock": bool(self._task_lock),
+            "selector_mode": mode,
+            "confidence_gated": True,
+            "confidence_threshold": float(self.interventions.confidence_gated_threshold),
+            "confidence": confidence,
+            "rolling_success_rates": dict(self._confidence_gated_last_rates),
+            "relevant_fact_ids": [f.fact_id for f in self._relevant_facts],
+        }
+        self.last_action_rationale = self._finalize_action_rationale(
+            rationale, decision_reason=reason,
+        )
+        self.last_candidate_scores = scores
+        return int(geo_action)
+
+
+Explicit confidence-gated selector branch
+=========================================
+
+        confidence_gated = bool(self.interventions.confidence_gated_selector)
+        confidence_gated_prediction_ready = False
+
+        # Opt-in confidence gating must precede legacy exploration/energy branches
+        # so its warm-up and threshold contract cannot be bypassed.
+        geo_action: Optional[int] = None
+        if hasattr(self.env, "agent_pos") and self.env.get_goal_position() is not None:
+            geo_action, _, _ = self._select_greedy_grid_action()
+        self._geo_action_cache = geo_action  # cache for probe recording
+
+        if confidence_gated and geo_action is not None:
+            if self._confidence_gated_fallback_active:
+                return self._confidence_gated_geometry_action(
+                    geo_action,
+                    int(goal_id),
+                    eps=0.0,
+                    mode="confidence_gated_fallback",
+                    reason="confidence_gated_fallback",
+                )
+            if self.cycle_count < max(0, int(self.interventions.confidence_gated_warmup_cycles)):
+                return self._confidence_gated_geometry_action(
+                    geo_action,
+                    int(goal_id),
+                    eps=0.0,
+                    mode="confidence_gated_warmup",
+                    reason="confidence_gated_warmup",
+                )
+            confidence_action = np.zeros(self.env.action_space_size, dtype=np.float32)
+            confidence_action[int(geo_action)] = 1.0
+            gate_confidence = self.engine.predict_confidence(
+                self.current_state, confidence_action,
+            )
+            if gate_confidence < float(self.interventions.confidence_gated_threshold):
+                return self._confidence_gated_geometry_action(
+                    geo_action,
+                    int(goal_id),
+                    eps=0.0,
+                    mode="confidence_gated_geometry",
+                    reason="confidence_below_threshold",
+                    confidence=gate_confidence,
+                )
+            confidence_gated_prediction_ready = True
+
+
+Adaptive and agreement gate branch
+==================================
+
+        # D-156/D-157: adaptive confidence-gating — fall back to pure geometry when
+        # G' is uncertain, even with the blended scorer active.
+        #
+        # Round 7 (NEW-10): agreement-based gating — fall back to pure geometry when the
+        # blended scorer persistently disagrees with the geometry suggestion. This
+        # addresses the finding that one-step prediction confidence is saturated near
+        # 0.99 in GridWorld (one-step transitions are trivially predictable), so the
+        # confidence gate never fires even when chained predictions are unreliable.
+        # The agreement rate directly measures whether G' predictions are useful for
+        # action selection: if the blended scorer keeps disagreeing with the optimal
+        # geometric action, its predictions are not trustworthy.
+        if (
+            self.interventions.adaptive_confidence_gating
+            and not should_skip_blended
+            and geo_action is not None
+            and action_confidences
+        ):
+            mean_conf = float(np.mean(action_confidences))
+
+            # Round 7: record agreement with geometry and compute agreement rate
+            if self.interventions.agreement_gating:
+                agreed = (best_action == geo_action)
+                self._agreement_buffer.append(1.0 if agreed else 0.0)
+                window = max(1, self.interventions.agreement_window)
+                if len(self._agreement_buffer) > window:
+                    self._agreement_buffer.pop(0)
+                agreement_rate = float(
+                    np.mean(self._agreement_buffer)
+                ) if self._agreement_buffer else 1.0
+                self._last_agreement_rate = agreement_rate
+                persistent_disagreement = (
+                    len(self._agreement_buffer) >= window
+                    and agreement_rate < self.interventions.agreement_threshold
+                )
+            else:
+                persistent_disagreement = False
+
+            # A dependency-free discrete G' fallback intentionally reports
+            # conservative confidence.  It must not silently rewrite an
+            # explicitly enabled prediction-scored selection into geometry:
+            # that would make the selector contract depend on whether the
+            # optional pgmpy/Torch stack happened to be installed.  Keep the
+            # backend limitation visible in rationale/observability instead.
+            fallback_backend = (
+                getattr(self.gprime, "discrete_inference_backend", None)
+                == "fallback"
+            )
+            effective_threshold = (
+                float(self.interventions.confidence_gated_threshold)
+                if confidence_gated else self._calibration_threshold
+            )
+            if (
+                not fallback_backend
+                and (mean_conf < effective_threshold or persistent_disagreement)
+            ):
+                best_action = geo_action
+                best_score = None
+                best_components = {
+                    "distance_gain": None,
+                    "pga": None,
+                    "confidence": mean_conf,
+                    "alignment": None,
+                    "prediction_primary": False,
+                    "fact_boost": None,
+                    "adaptive_fallback": True,
+                    "mean_conf_preview": mean_conf,
+                    "agreement_rate": self._last_agreement_rate,
+                }
+                selector_mode = (
+                    "confidence_gated_geometry"
+                    if confidence_gated else "adaptive_geometry_fallback"
+                )
+            else:
+                selector_mode = "prediction_scored"
+        else:
+            selector_mode = "prediction_scored"
+
+        if confidence_gated and selector_mode == "prediction_scored":
+            selector_mode = "confidence_gated_prediction"
+        decision_reason = (
+            "confidence_gated_prediction"
+            if confidence_gated and selector_mode == "confidence_gated_prediction"
+            else "adaptive_geo_fallback"
+            if selector_mode == "adaptive_geometry_fallback"
+            else "confidence_below_threshold"
+            if selector_mode == "confidence_gated_geometry"
+            else "prediction"
+        )
+
+Calibration probe
+=================
+
+    def _run_calibration_probe(self) -> None:
+        """D-158: Self-calibrating confidence gating probe.
+
+        Every `calibration_probe_interval` cycles, evaluate G' prediction
+        accuracy on recent probe data (collected from geometry-selected actions
+        to avoid self-fulfilling prophecy). Compare MC-Dropout confidence with
+        measured MSE-based accuracy and adjust the gating threshold:
+          threshold = max(min_threshold, min(max_threshold, mean_accuracy * 1.1))
+
+        The 1.1 safety margin ensures the threshold is slightly above measured
+        accuracy, so G' must prove itself before being trusted.
+        """
+        if not isinstance(self.gprime, WorldModelMLP):
+            return
+        cfg = self.interventions
+        if len(self._probe_buffer) < cfg.calibration_probe_samples:
+            return  # not enough data yet
+
+        # Use the most recent `calibration_probe_samples` entries
+        recent = self._probe_buffer[-cfg.calibration_probe_samples:]
+        accuracies = []
+        confidences = []
+        for entry in recent:
+            # Recompute MSE-based accuracy on the stored triple
+            s, a, ns = entry["state"], entry["action"], entry["next_state"]
+            acc = self.gprime.get_prediction_accuracy(s, a, ns)
+            accuracies.append(acc)
+            confidences.append(entry["mc_confidence"])
+
+        mean_acc = float(np.mean(accuracies))
+        mean_conf = float(np.mean(confidences))
+
+        # Round 7 (NEW-10): incorporate agreement rate into threshold adjustment.
+        # When the blended scorer persistently disagrees with geometry (low agreement),
+        # the one-step accuracy alone is misleading (structurally high in GridWorld).
+        # We lower the effective accuracy when G' disagrees with geometry (low agreement),
+        # making the gate more likely to fire when predictions are unreliable for navigation.
+        # This is the D-158 disagreement penalty: disagreement → lower effective accuracy → gate fires more.
+        agreements = [e.get("geo_agreement") for e in recent if e.get("geo_agreement") is not None]
+        agreement_rate = float(np.mean(agreements)) if agreements else -1.0
+        if agreement_rate >= 0:
+            disagreement_penalty = max(0, 1.0 - agreement_rate) * 0.3
+            effective_accuracy = mean_acc - disagreement_penalty
+        else:
+            effective_accuracy = mean_acc
+
+        # New threshold = measured accuracy with 10% safety margin
+        new_threshold = max(
+            cfg.calibration_min_threshold,
+            min(cfg.calibration_max_threshold, effective_accuracy * 1.1),
+        )
+        old_threshold = self._calibration_threshold
+        # Smooth the update (50% blend) to avoid oscillation
+        self._calibration_threshold = 0.5 * old_threshold + 0.5 * new_threshold
+
+        self._calibration_probe_history.append({
+            "cycle": self.cycle_count,
+            "mean_accuracy": round(mean_acc, 4),
+            "mean_confidence": round(mean_conf, 4),
+            "old_threshold": round(old_threshold, 4),
+            "new_threshold": round(self._calibration_threshold, 4),
+            "samples": len(recent),
+            "agreement_rate": round(agreement_rate, 4) if agreement_rate >= 0 else None,
+        })
+        _log(logger, "info", "cycle.calibration_probe",
+             cycle=self.cycle_count,
+             accuracy=round(mean_acc, 3),
+             confidence=round(mean_conf, 3),
+             old_gate=round(old_threshold, 3),
+             new_gate=round(self._calibration_threshold, 3))
+
+

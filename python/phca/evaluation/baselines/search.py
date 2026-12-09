@@ -21,12 +21,20 @@ def _neighbors(pos: Tuple[int, int], size: int, grid) -> List[Tuple[int, int, in
 
 
 def bfs_action(env: Any, *, full_info: bool = True) -> int:
-    """First step of BFS path to goal."""
-    agent_pos = tuple(env.true_agent_pos if hasattr(env, "true_agent_pos") else env.agent_pos)
-    goal_pos = tuple(
-        env.true_goal_pos if hasattr(env, "true_goal_pos") else env.get_goal_position() or env.goal_pos
-    )
-    grid = env.base.grid if hasattr(env, "base") else env.grid
+    """First BFS step using either full information or the observed map."""
+    if full_info:
+        agent_pos = tuple(env.true_agent_pos if hasattr(env, "true_agent_pos") else env.agent_pos)
+        goal_pos = tuple(
+            env.true_goal_pos if hasattr(env, "true_goal_pos") else env.get_goal_position() or env.goal_pos
+        )
+        grid = env.base.grid if hasattr(env, "base") else env.grid
+    else:
+        agent_pos = tuple(env.agent_pos)
+        observed_goal = env.get_goal_position()
+        if observed_goal is None:
+            return getattr(env, "stay_action", 4)
+        goal_pos = tuple(observed_goal)
+        grid = getattr(env, "observed_grid", env.grid)
     size = env.size
     if agent_pos == goal_pos:
         return getattr(env, "stay_action", 4)

@@ -1,0 +1,50 @@
+--- a/python/phca/core/__init__.py
++++ b/python/phca/core/__init__.py
+@@ -1,4 +1,8 @@
+-"""Synchronous cognitive cycle and its metrics."""
++"""Core cognitive cycle orchestrator — 21-step cycle (Phase 3.2+).
++
++Phase 3.1: 15-step cycle subset. Steps 0-7, 9, 14-15, 19 active.
++Phase 3.2+: Full 21-step cycle with MDIM, Attention, CR, HPM, CONSOL.
++"""
+ 
+ from phca.core.cycle import CognitiveCycle, CycleMetrics
+ 
+--- a/python/phca/core/cycle.py
++++ b/python/phca/core/cycle.py
+@@ -97,7 +97,7 @@
+ 
+ 
+ class CognitiveCycle:
+-    """Synchronous cognitive-cycle orchestrator.
++    """Cognitive cycle orchestrator (12-step active subset of blueprint xa77.B).
+ 
+     Sanitizes observations, predicts, regulates, acts, learns, and checks bounds.
+ 
+--- a/python/phca/world_model/mlp.py
++++ b/python/phca/world_model/mlp.py
+@@ -1,8 +1,19 @@
+-"""NumPy feedforward world model for GridWorld and continuous states.
+-
+-The model predicts the next state from a state and an action, trains using
+-gradient updates and bounded replay, and estimates confidence from Monte Carlo
+-dropout variance. Layer sizes depend on configuration.
++"""
++PHCA v3.0 — MLP World Model G' (Phase 3.3b).
++
++Replaces the Gaussian CPD Bayesian network with a learned
++feedforward MLP for GridWorld state spaces (values ∈ {0, 1, 2}).
++
++Architecture:  Input(89) → Linear(128) → ReLU → Linear(128) → ReLU → Linear(84)
++Loss:          MSE (mean squared error) — supports any target value range.
++Confidence:    exp(-mean_MSE)  (1.0 = perfect, → 0.0 as loss increases)
++
++Pure NumPy — no PyTorch dependency. Manual forward/backward pass.
++Output is LINEAR (no sigmoid) because GridWorld states contain values 0, 1, and 2.
++
++v3.0 References:
++    - §2.2 Definition 2.4b (G' interface)
++    - Phase 3.3b Strategic Report §3.2
+ """
+ 
+ from __future__ import annotations

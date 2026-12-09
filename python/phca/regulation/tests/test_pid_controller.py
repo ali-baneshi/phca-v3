@@ -48,6 +48,12 @@ class TestAdaptiveParameterControllerInit:
         assert cr._frozen_params == set()
 
 
+def test_c1_recovery_reduces_proportional_gain(cr):
+    gain_before = cr.k_p
+    cr.apply_c1_recovery()
+    assert cr.k_p == pytest.approx(gain_before * 0.5)
+
+
 class TestPIDRegulation:
     """PID control loop tests."""
 

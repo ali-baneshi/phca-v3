@@ -30,11 +30,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from phca.core.cycle import CognitiveCycle
 from phca.evaluation.interventions import TIE_POLICIES, InterventionConfig
 
-SCHEMA = "phca.result.v3"
-ACCEPTED_SCHEMAS = ("phca.result.v1", "phca.result.v2", SCHEMA)
+SCHEMA = "phca.result.v4"
+ACCEPTED_SCHEMAS = ("phca.result.v1", "phca.result.v2", "phca.result.v3", SCHEMA)
 GRID_SIZES = (5, 10, 20)
 SELECTORS = ("geometry", "learned", "random")
 MODEL_INPUTS = ("normal", "scrambled")
+LEARNING_MODES = ("on", "off")
+MAX_SEED = 2**32 - 1
+MAX_LIST_ENTRIES = 10_000
 RESOURCE_POLICY = "timing-independent"
 DISABLED_CHECKS = "wall-clock time and time-derived energy"
 BOOTSTRAP_RESAMPLES = 2000
@@ -56,18 +59,20 @@ class MissingDependency(UsageError):
     """An optional extra is required for the requested environment."""
 
 
-def _interventions(selector: str, tie_policy: str, model_input: str) -> InterventionConfig:
-    prediction_mode = "scramble" if model_input == "scrambled" else "normal"
+def _interventions(
+    selector: str, tie_policy: str, model_input: str, learning: str = "on",
+) -> InterventionConfig:
+    candidate_mode = "scramble" if model_input == "scrambled" else "normal"
+    common = {"candidate_prediction_mode": candidate_mode,
+              "enable_gprime_learn": learning == "on"}
     if selector == "geometry":
-        return InterventionConfig(tie_policy=tie_policy, prediction_mode=prediction_mode)
+        return InterventionConfig(tie_policy=tie_policy, **common)
     if selector == "random":
-        return InterventionConfig(random_selector=True, prediction_mode=prediction_mode)
+        return InterventionConfig(random_selector=True, **common)
     return InterventionConfig(
         disable_blended_scorer=False,
-        before_blended_warmup_cycles=0,
-        adaptive_confidence_gating=False,
         tie_policy=tie_policy,
-        prediction_mode=prediction_mode,
+        **common,
     )
 
 
@@ -79,9 +84,11 @@ def _build(
     tie_policy: str = "defer",
     model_input: str = "normal",
     partial_obs_radius: Optional[int] = None,
+    learning: str = "on",
 ) -> CognitiveCycle:
-    interventions = _interventions(selector, tie_policy, model_input)
+    interventions = _interventions(selector, tie_policy, model_input, learning)
     if env == "grid":
+        interventions.enable_mdim = False
         cycle = CognitiveCycle.build_for_env(
             size=size, seed=seed, interventions=interventions,
             partial_obs_radius=partial_obs_radius,
@@ -89,10 +96,9 @@ def _build(
     else:
         try:
             import gymnasium  # noqa: F401
-            import mujoco  # noqa: F401
         except ImportError as exc:
             raise MissingDependency(
-                f"env '{env}' needs the MuJoCo extra (pip install 'phca[mujoco]'): {exc}"
+                f"env '{env}' needs the continuous extra (pip install 'phca[continuous]'): {exc}"
             ) from exc
         cycle = CognitiveCycle.build_for_mujoco(
             env_name="Pendulum-v1", seed=seed, interventions=interventions
@@ -111,8 +117,9 @@ def _run_cycles(
     tie_policy: str = "defer",
     model_input: str = "normal",
     partial_obs_radius: Optional[int] = None,
+    learning: str = "on",
 ) -> Tuple[CognitiveCycle, List[Any], List[int], List[Dict[str, Any]]]:
-    cycle = _build(env, size, seed, selector, tie_policy, model_input, partial_obs_radius)
+    cycle = _build(env, size, seed, selector, tie_policy, model_input, partial_obs_radius, learning)
     history: List[Any] = []
     latencies: List[int] = []
     attempts: List[Dict[str, Any]] = []
@@ -300,6 +307,7 @@ def _print_bench(result: Dict[str, Any]) -> None:
     print(f"resource policy: {policy}")
     if "tie_policy" in cfg:
         print(f"tie policy: {cfg['tie_policy']}   model input: {cfg.get('model_input', 'normal')}"
+              f"   learning: {cfg.get('learning', 'on')}"
               f"   partial_obs_radius: {cfg.get('partial_obs_radius')}")
     print(
         f"{'size':>4} {'seed':>4} {'selector':<9} {'goals':>5} "
@@ -345,9 +353,15 @@ def _parse_int_list(raw: str, flag: str) -> List[int]:
                 low, high = int(low_text), int(high_text)
                 if high < low:
                     raise UsageError(f"{flag} range {part!r} is decreasing")
+                if flag == "--seeds":
+                    _validate_seeds((low, high))
+                if len(values) + high - low + 1 > MAX_LIST_ENTRIES:
+                    raise UsageError(f"{flag} permits at most {MAX_LIST_ENTRIES} entries")
                 values.extend(range(low, high + 1))
             else:
                 values.append(int(part))
+                if len(values) > MAX_LIST_ENTRIES:
+                    raise UsageError(f"{flag} permits at most {MAX_LIST_ENTRIES} entries")
     except ValueError as exc:
         raise UsageError(
             f"{flag} must be comma-separated integers or ranges like 0-29, got {raw!r}"
@@ -374,25 +388,42 @@ def _parse_choice_list(raw: str, flag: str, allowed: Sequence[str]) -> List[str]
 def _validate_common(args: argparse.Namespace) -> None:
     if args.cycles < 1:
         raise UsageError("--cycles must be at least 1")
-    if args.relocate_goal_every < 0:
+    if args.relocate_goal_every is not None and args.relocate_goal_every < 0:
         raise UsageError("--relocate-goal-every must be >= 0")
     radius = getattr(args, "partial_obs_radius", None)
     if radius is not None and radius < 1:
         raise UsageError("--partial-obs-radius must be at least 1")
 
 
+def _validate_seeds(seeds: Sequence[int]) -> None:
+    if any(seed < 0 or seed > MAX_SEED for seed in seeds):
+        raise UsageError(f"seeds must be between 0 and {MAX_SEED}")
+
+
+def _grid_defaults(args: argparse.Namespace) -> None:
+    for name, default in (("size", 5), ("selector", "geometry"),
+                          ("tie_policy", "defer"), ("model_input", "normal"),
+                          ("relocate_goal_every", 0)):
+        if getattr(args, name, None) is None:
+            setattr(args, name, default)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     _validate_common(args)
+    _validate_seeds([args.seed])
     if args.env == "pendulum":
-        if args.selector != "geometry" or args.partial_obs_radius is not None \
-                or args.model_input != "normal":
+        grid_options = ("size", "selector", "tie_policy", "model_input",
+                        "partial_obs_radius", "relocate_goal_every")
+        if any(getattr(args, option) is not None for option in grid_options):
             raise UsageError(
-                "--selector, --partial-obs-radius and --model-input apply to --env grid only"
+                "--size, --selector, --tie-policy, --model-input, --partial-obs-radius "
+                "and --relocate-goal-every apply to --env grid only"
             )
+    _grid_defaults(args)
     _, history, latencies, attempts = _run_cycles(
         args.env, args.size, args.seed, args.selector,
         args.cycles, args.relocate_goal_every,
-        args.tie_policy, args.model_input, args.partial_obs_radius,
+        args.tie_policy, args.model_input, args.partial_obs_radius, args.learning,
     )
     if args.env == "pendulum":
         config: Dict[str, Any] = {
@@ -401,6 +432,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "selector": "continuous_mpc",
             "resource_policy": RESOURCE_POLICY,
             "cycles": args.cycles,
+            "learning": args.learning,
         }
     else:
         config = {
@@ -408,8 +440,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             "size": args.size,
             "seed": args.seed,
             "selector": args.selector,
+            "goal_policy": "fixed_extrinsic",
             "tie_policy": args.tie_policy,
             "model_input": args.model_input,
+            "learning": args.learning,
             "partial_obs_radius": args.partial_obs_radius,
             "resource_policy": RESOURCE_POLICY,
             "cycles": args.cycles,
@@ -431,11 +465,13 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_bench(args: argparse.Namespace) -> int:
     _validate_common(args)
+    _grid_defaults(args)
     sizes = _parse_int_list(args.sizes, "--sizes")
     for size in sizes:
         if size not in GRID_SIZES:
             raise UsageError(f"--sizes entries must be one of {GRID_SIZES}, got {size}")
     seeds = _parse_int_list(args.seeds, "--seeds")
+    _validate_seeds(seeds)
     selectors = _parse_choice_list(args.selectors, "--selectors", SELECTORS)
 
     rows = []
@@ -445,7 +481,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
                 _, history, latencies, attempts = _run_cycles(
                     "grid", size, seed, selector, args.cycles,
                     args.relocate_goal_every, args.tie_policy, args.model_input,
-                    args.partial_obs_radius,
+                    args.partial_obs_radius, args.learning,
                 )
                 summary = _summarize(history, latencies, attempts)
                 rows.append({
@@ -511,12 +547,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
         "command": "bench",
         "config": {
             "env": "grid",
+            "goal_policy": "fixed_extrinsic",
             "resource_policy": RESOURCE_POLICY,
             "sizes": sizes,
             "seeds": seeds,
             "selectors": selectors,
             "tie_policy": args.tie_policy,
             "model_input": args.model_input,
+            "learning": args.learning,
             "partial_obs_radius": args.partial_obs_radius,
             "cycles": args.cycles,
             "relocate_goal_every": args.relocate_goal_every,
@@ -595,13 +633,13 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 
 def _add_grid_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--tie-policy", default="defer", choices=TIE_POLICIES,
+    parser.add_argument("--tie-policy", default=None, choices=TIE_POLICIES,
                         help="how the learned selector resolves equal scores "
                              "(defer: use the planner; random: seeded; first: historical)")
-    parser.add_argument("--model-input", default="normal", choices=MODEL_INPUTS,
-                        help="scrambled permutes predictions before scoring (null control)")
+    parser.add_argument("--model-input", default=None, choices=MODEL_INPUTS,
+                        help="scrambled permutes candidate predictions before scoring (null control)")
     parser.add_argument("--partial-obs-radius", type=int, default=None,
-                        help="limit walls and goal to this Manhattan radius (default: full view)")
+                        help="reveal nearby walls in a square and the goal by Manhattan distance")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -613,15 +651,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="run one agent for N cycles")
     run.add_argument("--env", default="grid", choices=("grid", "pendulum"))
-    run.add_argument("--size", type=int, default=5, choices=GRID_SIZES,
+    run.add_argument("--size", type=int, default=None, choices=GRID_SIZES,
                      help="grid edge length (grid env only)")
     run.add_argument("--cycles", type=int, default=100)
     run.add_argument("--seed", type=int, default=0)
-    run.add_argument("--selector", default="geometry", choices=SELECTORS,
+    run.add_argument("--selector", default=None, choices=SELECTORS,
                      help="geometry: planner (default); learned: prediction-scored; "
                           "random: uniform control (grid env only)")
-    run.add_argument("--relocate-goal-every", type=int, default=0,
+    run.add_argument("--relocate-goal-every", type=int, default=None,
                      help="move the goal every N cycles (0 = off)")
+    run.add_argument("--learning", choices=LEARNING_MODES, default="on",
+                     help="enable or freeze predictor weight updates")
     _add_grid_options(run)
     run.add_argument("--out", default=None, help="write the result JSON here")
     run.add_argument("--quiet", action="store_true", help="suppress the human summary")
@@ -636,6 +676,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--cycles", type=int, default=200)
     bench.add_argument("--relocate-goal-every", type=int, default=25,
                        help="move the goal every N cycles (0 = off)")
+    bench.add_argument("--learning", choices=LEARNING_MODES, default="on",
+                       help="enable or freeze predictor weight updates")
     _add_grid_options(bench)
     bench.add_argument("--out", default=None, help="write the result JSON here")
     bench.add_argument("--quiet", action="store_true", help="suppress the table")

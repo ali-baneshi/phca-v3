@@ -68,7 +68,6 @@ def test_blended_opt_in_uses_prediction_scored_path() -> None:
     cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
     cycle.interventions = InterventionConfig(
         disable_blended_scorer=False,
-        before_blended_warmup_cycles=0,
     )
     modes: Counter[str] = Counter()
     predict_during_select = {"n": 0}
@@ -106,7 +105,6 @@ def test_geometry_default_goal_rate_invariant_to_learning() -> None:
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
         cycle.interventions = InterventionConfig(
             enable_gprime_learn=learn,
-            enable_tspl=learn,
         )
         hits = 0
         n = 40
@@ -117,12 +115,8 @@ def test_geometry_default_goal_rate_invariant_to_learning() -> None:
     assert goal_frac(learn=True) == goal_frac(learn=False)
 
 
-def test_mlp_gprime_has_tspl_and_m3_replay_hooks() -> None:
+def test_mlp_gprime_has_full_coverage() -> None:
     cycle = CognitiveCycle.build_for_env(size=5, seed=0, use_mlp=True)
-    assert hasattr(cycle.gprime, "set_tspl_bias")
-    assert hasattr(cycle.gprime, "learn_m3_episodes")
-    assert cycle.tspl_world_model_coupled is True
-    assert cycle.m3_gprime_replay_effective is True
     assert cycle.gprime_coverage_ratio == pytest.approx(1.0)
 
 

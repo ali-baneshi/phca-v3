@@ -1,6 +1,6 @@
 # Changelog
 
-Status: describes changes through `e742d7b`; verified 2026-12-01.
+Status: current release notes; checked against the working tree on 2026-12-09.
 
 ## Unreleased
 
@@ -10,3 +10,9 @@ Status: describes changes through `e742d7b`; verified 2026-12-01.
 - Made seeded CLI control independent of wall-clock resource estimates and
   distinguished goal attempts from repeated occupancy.
 - Quarantined the non-default graph predictor and historical research artifacts.
+- Added seeded selector controls, fixed navigation goals, partial observations,
+  optional Pendulum without MuJoCo, and result schema v4.
+- Archived experimental episodic memory, consolidation, attention, TSPL and
+  detector-driven recovery, retaining internal model replay and RBTA checks.
+- Corrected action selection under an RBTA candidate limit and stopped the
+  partial-observation geometry baseline from using hidden walls or model scores.

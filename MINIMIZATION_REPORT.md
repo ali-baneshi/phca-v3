@@ -2,6 +2,10 @@
 
 Status: measurements and assessment of `e742d7b` and accompanying changes, verified 2026-12-01.
 
+**Historical report:** Later reference-scope changes and the wheel fix supersede
+the present-tense descriptions below. For current behavior and measurements,
+see `README.md`, `docs/ARCHITECTURE.md`, and `docs/MEASUREMENTS.md`.
+
 ## Outcome and unfinished work
 
 This is a substantial reduction, **not completion of the requested minimal or

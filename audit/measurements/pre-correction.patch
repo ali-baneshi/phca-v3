@@ -1,0 +1,161 @@
+--- a/python/phca/core/cycle.py
++++ b/python/phca/core/cycle.py
+@@ -741,8 +741,6 @@
+     def _mechanism_for_reason(self, decision_reason: str) -> str:
+         return {
+             "rbta_safe": "rbta_safe",
+-            "rbta_limited": "rbta_limited",
+-            "geometry_frontier": "greedy_fallback",
+             "asi_stale_safe": "asi_stale_safe",
+             "explore": "explore",
+             "continuous_explore": "explore",
+@@ -939,45 +937,6 @@
+         geo_action: Optional[int] = None
+         if hasattr(self.env, "agent_pos") and self.env.get_goal_position() is not None:
+             geo_action, _, _ = self._select_greedy_grid_action()
+-
+-        if (self.interventions.disable_blended_scorer and geo_action is None
+-                and hasattr(self.env, "grid") and hasattr(self.env, "agent_pos")):
+-            frontier = self._find_frontier_cell()
+-            scores = ([1.0 - self._compute_distance_gain(index)
+-                       for index in range(self.env.action_space_size)]
+-                      if frontier is not None else [])
+-            action = int(np.argmax(scores)) if scores else int(self._neutral_action())
+-            self.last_candidate_scores = scores
+-            self.last_action_rationale = self._finalize_action_rationale({
+-                "explored": True,
+-                "eps": 0.0,
+-                "goal_id": int(goal_id),
+-                "continuous": False,
+-                "best_score": max(scores) if scores else None,
+-                "k_candidates": len(scores),
+-                "chosen_idx": action,
+-                "task_lock": bool(self._task_lock),
+-                "selector_mode": "geometry_frontier",
+-            }, decision_reason="geometry_frontier")
+-            return action
+-
+-        if (self._rbta_action_candidate_limit == 1
+-                and (not self.interventions.disable_blended_scorer or geo_action is None)):
+-            action = int(geo_action) if geo_action is not None else int(self._neutral_action())
+-            self.last_candidate_scores = []
+-            self.last_action_rationale = self._finalize_action_rationale({
+-                "explored": False,
+-                "eps": 0.0,
+-                "goal_id": int(goal_id),
+-                "continuous": False,
+-                "best_score": None,
+-                "k_candidates": 0,
+-                "chosen_idx": action,
+-                "task_lock": bool(self._task_lock),
+-                "selector_mode": "rbta_limited_fallback",
+-                "fallback": "geometry" if geo_action is not None else "neutral",
+-            }, decision_reason="rbta_limited")
+-            return action
+ 
+         # Adaptive ε-greedy: explore less as model converges; task-lock reduces ε (P0-3)
+         eps = max(0.02, 0.10 * (1.0 - self.cycle_count / 500.0))
+@@ -1497,7 +1456,7 @@
+         if use_bfs_planner and tuple(agent_pos) != tuple(goal_pos):
+             from phca.evaluation.baselines.search import bfs_action
+ 
+-            best_action = bfs_action(env, full_info=False)
++            best_action = bfs_action(env)
+             best_distance = abs(agent_pos[0] - goal_pos[0]) + abs(agent_pos[1] - goal_pos[1])
+             score = 1.0 / max(best_distance, 1)
+             return best_action, score, {
+--- a/python/phca/evaluation/baselines/search.py
++++ b/python/phca/evaluation/baselines/search.py
+@@ -21,20 +21,12 @@
+ 
+ 
+ def bfs_action(env: Any, *, full_info: bool = True) -> int:
+-    """First BFS step using either full information or the observed map."""
+-    if full_info:
+-        agent_pos = tuple(env.true_agent_pos if hasattr(env, "true_agent_pos") else env.agent_pos)
+-        goal_pos = tuple(
+-            env.true_goal_pos if hasattr(env, "true_goal_pos") else env.get_goal_position() or env.goal_pos
+-        )
+-        grid = env.base.grid if hasattr(env, "base") else env.grid
+-    else:
+-        agent_pos = tuple(env.agent_pos)
+-        observed_goal = env.get_goal_position()
+-        if observed_goal is None:
+-            return getattr(env, "stay_action", 4)
+-        goal_pos = tuple(observed_goal)
+-        grid = getattr(env, "observed_grid", env.grid)
++    """First step of BFS path to goal."""
++    agent_pos = tuple(env.true_agent_pos if hasattr(env, "true_agent_pos") else env.agent_pos)
++    goal_pos = tuple(
++        env.true_goal_pos if hasattr(env, "true_goal_pos") else env.get_goal_position() or env.goal_pos
++    )
++    grid = env.base.grid if hasattr(env, "base") else env.grid
+     size = env.size
+     if agent_pos == goal_pos:
+         return getattr(env, "stay_action", 4)
+--- a/python/phca/evaluation/interventions.py
++++ b/python/phca/evaluation/interventions.py
+@@ -33,6 +33,9 @@
+     "feedback",
+     "rbta_post",
+ ]
++# Note: feedback (PEU/TSPL/learn) runs after action because it needs the env
++# transition. Desync swaps regulation before prediction only (see cycle.py).
++
+ TIE_POLICIES = ("defer", "random", "first")
+ TIE_TOLERANCE = 1e-9
+ 
+@@ -42,8 +45,9 @@
+     """Single place to configure module enables and cycle variants.
+ 
+     Default state: ``disable_blended_scorer=True`` — GridWorld action selection
+-    uses BFS/Manhattan geometry and observed-frontier exploration rather than
+-    prediction-scored evaluation.
++    uses pure BFS/Manhattan geometry, not prediction-scored evaluation.  This
++    is intentional (per D-156 / D-161): the blended scorer does not outperform
++    geometry at either 5×5 or 10×10 L2 causal gate after the RBTA fix.
+     Set ``disable_blended_scorer=False`` to enable prediction-scored selection.
+     """
+ 
+@@ -166,7 +170,11 @@
+     *,
+     environment: str = "gridworld",
+ ) -> dict:
+-    """Describe the configured selector without treating it as an outcome."""
++    """Honesty labels for Φ-IQ / goal metrics under current selector defaults.
++
++    Under ``disable_blended_scorer=True`` (default), GridWorld L2 goal metrics
++    largely reflect planner competence, not G′-scored control (D-156/D-161).
++    """
+     iv = interventions or InterventionConfig()
+     if environment != "gridworld":
+         return {
+@@ -174,15 +182,8 @@
+             "disable_blended_scorer": bool(iv.disable_blended_scorer),
+             "confidence_gated_selector": False,
+             "interpretation_caveat": (
+-                "Continuous MPC consults predictions when applicable."
++                "Non-GridWorld Φ-IQ path; continuous MPC is prediction-primary when applicable."
+             ),
+-        }
+-    if iv.random_selector:
+-        return {
+-            "action_selection_mode": "uniform_random",
+-            "disable_blended_scorer": bool(iv.disable_blended_scorer),
+-            "confidence_gated_selector": False,
+-            "interpretation_caveat": "Discrete candidate actions are sampled uniformly.",
+         }
+     if iv.disable_blended_scorer:
+         return {
+@@ -190,8 +191,9 @@
+             "disable_blended_scorer": True,
+             "confidence_gated_selector": False,
+             "interpretation_caveat": (
+-                "GridWorld uses geometry and observed-frontier exploration. "
+-                "Use --selector learned for the experimental prediction-scored path."
++                "L2 goal_complexity / Φ-IQ under default discrete GridWorld largely "
++                "reflects BFS/Manhattan planner competence, not G′-scored control "
++                "(D-156/D-161). Use --enable-blended-scorer for prediction-scored path."
+             ),
+         }
+     return {

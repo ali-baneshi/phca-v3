@@ -92,12 +92,6 @@ class TestRecoveryProtocols:
         cycle.adaptive_controller.apply_c1_recovery()
         assert cycle.adaptive_controller.k_p == pytest.approx(kp_before * 0.5)
 
-    def test_f5_force_consolidation(self):
-        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
-        report = cycle.consolidation.force_step(cycle.cycle_count)
-        assert report.success or report.episodes_processed >= 0
-
-
 class TestRecoveryRate:
     def test_recovery_rate_fraction(self):
         assert recovery_rate(["b1", "c1"], {"b1": True, "c1": False}) == 0.5

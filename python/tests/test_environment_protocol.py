@@ -57,12 +57,6 @@ def test_build_for_env_rejects_state_dimension_override():
             CognitiveCycle.build_for_env(size=5, state_dim=1)
 
 
-def test_builder_rejects_invalid_noise_intensity():
-    env = GridWorld(size=5, seed=42)
-    with pytest.raises(ValueError, match="noise_intensity"):
-        CognitiveCycle.build(env=env, noise_profile="gaussian", noise_intensity=1.5)
-
-
 def test_removed_graph_world_model_has_a_clear_error():
     with pytest.raises(ValueError, match="graph world model.*removed"):
         CognitiveCycle.build_for_env(size=5, seed=0, use_mlp=False)

@@ -14,10 +14,8 @@ import pytest
 
 from phca.asi.sanitizer import ASISanitizer
 from phca.config import ASIStatus, StateVector
-from phca.consolidation.scheduler import ConsolidationScheduler
 from phca.core.cycle import CognitiveCycle
 from phca.memory.m2_working import M2WorkingMemory, Chunk
-from phca.memory.m3_episodic import M3EpisodicMemory
 from phca.regulation.rbta_enforcer import RBTAEnforcer, EnforcerAction
 
 
@@ -98,38 +96,6 @@ class TestM2EdgeCases:
 # ── M3 Edge Cases ──────────────────────────────────────────────
 
 
-class TestM3EdgeCases:
-    """M3 Episodic Memory boundary conditions."""
-
-    def test_m3_empty_consolidation(self):
-        """Consolidation with no episodes should log warning, not crash."""
-        m3 = M3EpisodicMemory(state_dim=4, action_dim=2)
-        cs = ConsolidationScheduler(
-            m3=m3, state_dim=4,
-            consolidation_interval=10, max_facts_per_cycle=50,
-        )
-        report = cs.step(cycle_count=1, force=True)
-        assert report.success
-        assert report.episodes_processed == 0
-        assert report.facts_generated == 0
-
-    def test_m3_fill_to_capacity_then_evict(self):
-        """Storing past max_episodes should FIFO-evict oldest."""
-        m3 = M3EpisodicMemory(max_episodes=100, state_dim=4, action_dim=2)
-        state = _make_state(4)
-        action = np.zeros(2, dtype=np.float32)
-
-        for i in range(110):
-            m3.store_episode(
-                state_before=state, action_taken=action,
-                state_after=state, prediction_error=0.1,
-                timestamp=i,
-            )
-
-        total = m3.count()
-        assert total <= 100
-
-
 # ── RBTA Edge Cases ────────────────────────────────────────────
 
 
@@ -203,7 +169,7 @@ class TestCycleEdgeCases:
         summary = cycle.run(n_cycles=0)
         assert summary["total_cycles"] == 0
         assert summary["total_violations"] == 0
-        assert summary["skill_compiled"] is False
+        assert summary["goals_reached"] == 0
 
 
 # ── Helpers ────────────────────────────────────────────────────

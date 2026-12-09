@@ -11,33 +11,88 @@ numbers live in [measurements](MEASUREMENTS.md).
 - Results count attempts and distinguish success, timeout, and censored
   attempts.
 - Removed code and its exclusive tests are archived in `attic/`.
+- HPM composite-bound calculation remains in the cycle: preflight and
+  postflight resource checks use it, and replacing it with constants would
+  change resource behavior without an established equivalence. Its small size
+  is not by itself a reason to remove it.
 
 ## 2026-12-02: explicit tie policy for the prediction-scored selector
 
 Previously, when every candidate action received the same score, the selector
-returned the first candidate evaluated, which is MOVE_N. Ties occurred in a
-third or more of prediction-scored cycles (M1), and the agent repeatedly
-walked into the north wall.
+returned the first candidate evaluated, which is MOVE_N. Historical tests
+showed frequent ties and repeated movement toward the north wall (M1).
 
 `InterventionConfig.tie_policy` now resolves ties explicitly:
 
 - `defer` (default): use the geometric planner's action.
 - `random`: sample among the tied candidates with a per-cycle seeded RNG.
-- `first`: the historical behaviour, kept for reproducing old results.
+- `first`: the historical tie rule, useful for a controlled comparison but not
+  sufficient to reproduce every aspect of an old release.
 
-The default is `defer` because a flat score means the model has no preference,
-and deferring is the only option that did not collapse performance (M1). This
+The default is `defer` because a flat score supplies no model preference. It
 makes the learned selector a planner with prediction-scored overrides; results
-under `defer` must not be reported as evidence that prediction improves
-control.
+under `defer` do not establish that prediction improves control. The old
+comparison also mixed in resource-enforcer effects (M1).
 
-The same change makes `prediction_mode="scramble"` a usable null control. It
-now permutes each candidate's predicted state with a seeded per-cycle RNG
-inside the selector. Before, it used the global NumPy RNG and only affected
-the prediction made before action selection.
+That change also made `prediction_mode="scramble"` permute candidate
+predictions, but it still changed the separate pre-action prediction. The CLI
+control described below separates those effects.
 
-The four geometry golden runs are unchanged. The four learned golden runs were
-regenerated.
+At that change, the four geometry golden runs were unchanged and the learned
+goldens were regenerated. Later deliberate cycle and resource changes required
+additional updates to the fixtures.
+
+## 2026-12-09: experiment controls and optional Pendulum
+
+The CLI now derives random-selector actions, random tie breaks and candidate
+permutations from the run seed and independent stream identifiers. The
+`--model-input scrambled` control affects candidate scoring only; the legacy
+library `prediction_mode="scramble"` retains its pre-action behavior.
+`--learning off` freezes model weight updates, including internal replay,
+while leaving prediction and error calculation active. The
+result schema is v4 and replay still accepts v1–v3.
+
+Pendulum needs Gymnasium but not MuJoCo, so `.[continuous]` installs its
+dependency. Explicit grid-only options are rejected for Pendulum rather than
+silently ignored. These changes correct the comparison controls; they do not
+establish that the learned selector improves control.
+
+The separate sensor-noise injector and its exclusive tests are archived. The
+reference cycle retains observation sanitization and the moving-obstacle test;
+simulated noise is no longer a supported builder option. The archive ledger
+identifies the pre-removal cycle and mixed integration test.
+
+The separate confidence-gated and adaptive-agreement selector families and
+their calibration probes are archived. They were not CLI comparison modes;
+their removal changes direct-library experimental configurations, which now
+fail when supplied as retired options. The prediction-scored selector still
+supports explicit tie policies and its default planner fallback on ties.
+
+The CLI grid comparison now fixes the navigation goal instead of switching
+among MDIM drives. This intentionally changes the task context for the
+prediction-scored selector; earlier results and golden runs are not directly
+comparable. Direct library configurations retain their existing drive control.
+The episodic store, consolidation and their additional replay updates are now
+archived across both CLI and direct builders. The MLP's internal replay buffer
+remains. This changes training and can change prediction errors and actions;
+it is not a behavior-preserving cut. Recovery no longer forces consolidation.
+
+An RBTA interrupt previously restricted the learned selector to candidate index
+zero, so a resource violation could silently force MOVE_N and make the tie
+policy irrelevant. When the candidate budget is one, the discrete selector
+now uses the geometric action if the goal is known, otherwise the neutral
+action, without candidate rollouts. It records `rbta_limited_fallback` instead
+of reporting a prediction-scored decision. Random and ordinary geometry
+selection do not evaluate model candidates and are not changed by this rule.
+This is a control-policy change, not evidence that prediction improves control.
+
+The geometry selector previously fell through to model scoring before a
+partially observed goal was seen, and its BFS used the full wall map once the
+goal was known. It now chooses a nearest observed-map frontier without model
+rollouts while the goal is unknown, and BFS uses observed walls. These changes
+make the partial-observation comparison match its stated inputs; the default
+CLI grid has no walls, and the frontier rule is a simple baseline, not an
+optimal exploration algorithm.
 
 ## Historical record
 

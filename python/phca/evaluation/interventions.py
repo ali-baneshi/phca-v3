@@ -15,14 +15,12 @@ CANONICAL_STAGE_ORDER = [
     "action",
     "feedback",
     "rbta_post",
-    "consolidation",
 ]
 
 MINIMAL_STAGE_ORDER = [
     "sanitize",
     "action",
     "feedback",
-    "consolidation",
 ]
 
 DESYNC_STAGE_ORDER = [
@@ -34,11 +32,7 @@ DESYNC_STAGE_ORDER = [
     "action",
     "feedback",
     "rbta_post",
-    "consolidation",
 ]
-# Note: feedback (PEU/TSPL/learn) runs after action because it needs the env
-# transition. Desync swaps regulation before prediction only (see cycle.py).
-
 TIE_POLICIES = ("defer", "random", "first")
 TIE_TOLERANCE = 1e-9
 
@@ -48,43 +42,23 @@ class InterventionConfig:
     """Single place to configure module enables and cycle variants.
 
     Default state: ``disable_blended_scorer=True`` — GridWorld action selection
-    uses pure BFS/Manhattan geometry, not prediction-scored evaluation.  This
-    is intentional (per D-156 / D-161): the blended scorer does not outperform
-    geometry at either 5×5 or 10×10 L2 causal gate after the RBTA fix.
-    Set ``disable_blended_scorer=False`` to enable prediction-scored selection
-    with adaptive confidence gating and agreement-based fallback.
+    uses BFS/Manhattan geometry and observed-frontier exploration rather than
+    prediction-scored evaluation.
+    Set ``disable_blended_scorer=False`` to enable prediction-scored selection.
     """
 
     enable_prediction: bool = True
     enable_mdim: bool = True
-    enable_m3_write: bool = True
-    enable_consolidation: bool = True
-    enable_attention: bool = True
-    enable_tspl: bool = True
     enable_apc: bool = True
     enable_m2: bool = True
     enable_gprime_learn: bool = True
     disable_task_lock: bool = False
-    disable_planning_grid: bool = False
     disable_blended_scorer: bool = True
-    confidence_gated_selector: bool = False
-    confidence_gated_warmup_cycles: int = 50
-    confidence_gated_threshold: float = 0.9
-    confidence_gated_window: int = 30
-    confidence_gated_min_samples: int = 5
-    adaptive_confidence_gating: bool = True  # D-156: fall back to geometry when G' confidence < threshold
-    agreement_gating: bool = True            # Round 7 (NEW-10): fall back to geometry when blended scorer persistently disagrees with geometry
-    agreement_window: int = 30               # Round 7: number of recent cycles to track agreement rate
-    agreement_threshold: float = 0.3         # Round 7: minimum agreement rate below which blended scorer is overridden
-    before_blended_warmup_cycles: int = 50  # D-157: pure geometry for first N cycles before enabling blended scorer
-    calibration_probe_interval: int = 100  # D-158: cycles between self-calibration probes
-    calibration_probe_samples: int = 16    # D-158: number of (s,a,s') triples per probe
-    calibration_min_threshold: float = 0.4 # D-158: floor for adaptive threshold
-    calibration_max_threshold: float = 0.95# D-158: ceiling for adaptive threshold
     stage_order: Optional[List[str]] = None
     minimal_cycle: bool = False
     resource_policy: str = "time"  # time | energy | memory
     prediction_mode: str = "normal"  # normal | zero | scramble
+    candidate_prediction_mode: str = "normal"
     rbta_energy_scale: float = 1.0  # <1 tightens energy bounds for RBTA variants
     # How to choose when candidate scores are equal within TIE_TOLERANCE.
     # "first" reproduces the historical index-order behaviour, which always
@@ -101,9 +75,8 @@ class InterventionConfig:
             )
 
     def apply_causal_fairness(self) -> "InterventionConfig":
-        """Bypass GridWorld task_lock and planning heuristics for causal tests."""
+        """Bypass the GridWorld task lock for intervention experiments."""
         self.disable_task_lock = True
-        self.disable_planning_grid = True
         return self
 
     def effective_stage_order(self) -> List[str]:
@@ -128,10 +101,6 @@ class InterventionConfig:
         return cls(enable_mdim=False)
 
     @classmethod
-    def no_memory(cls) -> "InterventionConfig":
-        return cls(enable_m3_write=False, enable_consolidation=False)
-
-    @classmethod
     def desynchronized(cls) -> "InterventionConfig":
         return cls(stage_order=list(DESYNC_STAGE_ORDER))
 
@@ -142,37 +111,31 @@ class InterventionConfig:
     @classmethod
     def from_ablation_dict(cls, d: dict, *, causal_fair: bool = False) -> "InterventionConfig":
         """Build from experiment manifest ablation block."""
+        retired = {
+            "confidence_gated_selector", "confidence_gated_warmup_cycles",
+            "confidence_gated_threshold", "confidence_gated_window",
+            "confidence_gated_min_samples", "adaptive_confidence_gating",
+            "agreement_gating", "agreement_window", "agreement_threshold",
+            "before_blended_warmup_cycles", "calibration_probe_interval",
+            "calibration_probe_samples", "calibration_min_threshold",
+            "calibration_max_threshold", "enable_m3_write", "enable_consolidation",
+            "enable_attention", "enable_tspl", "disable_planning_grid",
+        }.intersection(d)
+        if retired:
+            raise ValueError(f"retired intervention options: {', '.join(sorted(retired))}")
         cfg = cls(
             enable_prediction=d.get("enable_prediction", True),
             enable_mdim=d.get("enable_mdim", True),
-            enable_m3_write=d.get("enable_m3_write", True),
-            enable_consolidation=d.get("enable_consolidation", True),
-            enable_attention=d.get("enable_attention", True),
-            enable_tspl=d.get("enable_tspl", True),
             enable_apc=d.get("enable_apc", True),
             enable_m2=d.get("enable_m2", True),
             enable_gprime_learn=d.get("enable_gprime_learn", True),
             disable_task_lock=d.get("disable_task_lock", False),
-            disable_planning_grid=d.get("disable_planning_grid", False),
             disable_blended_scorer=d.get("disable_blended_scorer", True),
-            confidence_gated_selector=d.get("confidence_gated_selector", False),
-            confidence_gated_warmup_cycles=int(d.get("confidence_gated_warmup_cycles", 50)),
-            confidence_gated_threshold=float(d.get("confidence_gated_threshold", 0.9)),
-            confidence_gated_window=int(d.get("confidence_gated_window", 30)),
-            confidence_gated_min_samples=int(d.get("confidence_gated_min_samples", 5)),
-            adaptive_confidence_gating=d.get("adaptive_confidence_gating", True),
-            agreement_gating=d.get("agreement_gating", True),
-            agreement_window=int(d.get("agreement_window", 30)),
-            agreement_threshold=float(d.get("agreement_threshold", 0.3)),
-            before_blended_warmup_cycles=int(d.get("before_blended_warmup_cycles", 50)),
-            calibration_probe_interval=int(d.get("calibration_probe_interval", 100)),
-            calibration_probe_samples=int(d.get("calibration_probe_samples", 16)),
-            calibration_min_threshold=float(d.get("calibration_min_threshold", 0.4)),
-            calibration_max_threshold=float(d.get("calibration_max_threshold", 0.95)),
             minimal_cycle=d.get("minimal_cycle", False),
             stage_order=d.get("stage_order"),
             resource_policy=d.get("resource_policy", "time"),
             prediction_mode=d.get("prediction_mode", "normal"),  # normal | zero | scramble
+            candidate_prediction_mode=d.get("candidate_prediction_mode", "normal"),
             rbta_energy_scale=float(d.get("rbta_energy_scale", 1.0)),
             tie_policy=d.get("tie_policy", "defer"),
             random_selector=bool(d.get("random_selector", False)),
@@ -189,10 +152,6 @@ class InterventionConfig:
             parts.append("no_pred")
         if not self.enable_mdim:
             parts.append("no_mdim")
-        if not self.enable_m3_write and not self.enable_consolidation:
-            parts.append("no_mem")
-        elif not self.enable_consolidation:
-            parts.append("no_consol")
         if self.stage_order == DESYNC_STAGE_ORDER:
             parts.append("desync")
         if self.prediction_mode != "normal":
@@ -207,40 +166,32 @@ def action_selection_interpretation(
     *,
     environment: str = "gridworld",
 ) -> dict:
-    """Honesty labels for Φ-IQ / goal metrics under current selector defaults.
-
-    Under ``disable_blended_scorer=True`` (default), GridWorld L2 goal metrics
-    largely reflect planner competence, not G′-scored control (D-156/D-161).
-    """
+    """Describe the configured selector without treating it as an outcome."""
     iv = interventions or InterventionConfig()
     if environment != "gridworld":
         return {
             "action_selection_mode": "environment_specific",
             "disable_blended_scorer": bool(iv.disable_blended_scorer),
-            "confidence_gated_selector": bool(iv.confidence_gated_selector),
+            "confidence_gated_selector": False,
             "interpretation_caveat": (
-                "Non-GridWorld Φ-IQ path; continuous MPC is prediction-primary when applicable."
+                "Continuous MPC consults predictions when applicable."
             ),
         }
-    if iv.confidence_gated_selector:
+    if iv.random_selector:
         return {
-            "action_selection_mode": "confidence_gated_opt_in",
+            "action_selection_mode": "uniform_random",
             "disable_blended_scorer": bool(iv.disable_blended_scorer),
-            "confidence_gated_selector": True,
-            "interpretation_caveat": (
-                "Confidence-gated G′-scored discrete selection active (opt-in); geometry "
-                "is used during warm-up, below threshold, or after rolling success fallback."
-            ),
+            "confidence_gated_selector": False,
+            "interpretation_caveat": "Discrete candidate actions are sampled uniformly.",
         }
     if iv.disable_blended_scorer:
         return {
             "action_selection_mode": "pure_geometry_default",
             "disable_blended_scorer": True,
-            "confidence_gated_selector": bool(iv.confidence_gated_selector),
+            "confidence_gated_selector": False,
             "interpretation_caveat": (
-                "L2 goal_complexity / Φ-IQ under default discrete GridWorld largely "
-                "reflects BFS/Manhattan planner competence, not G′-scored control "
-                "(D-156/D-161). Use --enable-blended-scorer for prediction-scored path."
+                "GridWorld uses geometry and observed-frontier exploration. "
+                "Use --selector learned for the experimental prediction-scored path."
             ),
         }
     return {
@@ -248,7 +199,7 @@ def action_selection_interpretation(
         "disable_blended_scorer": False,
         "confidence_gated_selector": False,
         "interpretation_caveat": (
-            "Blended G′-scored discrete selection active (opt-in); still subject to "
-            "agreement/confidence gating fallbacks."
+            "Blended G′-scored discrete selection active (opt-in); ties can "
+            "still defer to the geometric planner."
         ),
     }

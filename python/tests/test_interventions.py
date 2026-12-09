@@ -1,7 +1,7 @@
 """Tests for the intervention options still supported by the cycle."""
 
 from phca.core.cycle import CognitiveCycle
-from phca.evaluation.interventions import InterventionConfig
+from phca.evaluation.interventions import InterventionConfig, action_selection_interpretation
 from phca.evaluation.trace import TraceCollector
 
 
@@ -30,10 +30,15 @@ def test_minimal_cycle_intervention():
 def test_causal_fairness_disables_heuristics():
     config = InterventionConfig.from_ablation_dict({"enable_prediction": False}, causal_fair=True)
     assert config.disable_task_lock is True
-    assert config.disable_planning_grid is True
     cycle = CognitiveCycle.build_for_env(
         size=5, seed=42, use_mlp=True,
         interventions=config,
     )
     assert cycle._task_lock is False
-    assert cycle._planning_grid is None
+
+
+def test_interpretation_identifies_random_selector_and_current_cli() -> None:
+    random = action_selection_interpretation(InterventionConfig(random_selector=True))
+    geometry = action_selection_interpretation()
+    assert random["action_selection_mode"] == "uniform_random"
+    assert "--selector learned" in geometry["interpretation_caveat"]

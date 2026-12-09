@@ -29,11 +29,9 @@ class TestCognitiveCycleBuild:
         assert cycle.gprime is not None
         assert cycle.engine is not None
         assert cycle.peu is not None
-        assert cycle.tspl is not None
         assert cycle.rbta is not None
         assert cycle.m2 is not None
         assert cycle.mdim is not None
-        assert cycle.attention is not None
 
     def test_build_5x5_cycle_count(self):
         """Build should initialize cycle_count = 0."""
@@ -70,7 +68,6 @@ class TestCognitiveCycleStep:
         perception_metrics = CycleMetrics(cycle_id=0)
         cycle._run_perception_cycle(perception_metrics)
         state_before = copy.deepcopy(cycle.current_state)
-        prediction_before = copy.deepcopy(cycle.last_prediction)
         action = cycle.env.stay_action
         obs, _, _, info = cycle.env.step(action)
         cycle.current_state.values.fill(0.0)
@@ -83,8 +80,6 @@ class TestCognitiveCycleStep:
             info,
             None,
             state_before=state_before,
-            prediction_before=prediction_before,
-            attention_weights=np.ones(cycle.state_dim, dtype=np.float32),
             action_rationale={"selector_mode": "snapshot_test"},
         )
 
@@ -123,7 +118,6 @@ class TestCognitiveCycleRun:
         assert summary["total_cycles"] == 10
         assert summary["avg_latency_ms"] > 0
         assert 0 <= summary["total_violations"]
-        assert isinstance(summary["skill_compiled"], bool)
 
     def test_run_stores_all_metrics(self):
         """Run should store one metrics entry per cycle."""
@@ -199,7 +193,7 @@ class TestCognitiveCycleCollectLogs:
         from phca.prediction.engine import PredictionEngine
 
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle._task_lock = True
         cycle.cycle_count = 400
         cycle.current_state = StateVector(
@@ -233,7 +227,7 @@ class TestCognitiveCycleCollectLogs:
         from phca.prediction.engine import PredictionEngine
 
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle._task_lock = True
         cycle.cycle_count = 400
         cycle.current_state = StateVector(
@@ -265,7 +259,7 @@ class TestCognitiveCycleCollectLogs:
     def test_prediction_path_marks_selector_mode(self):
         """Low-confidence discrete selection reports prediction_scored path."""
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle._task_lock = True
         cycle.cycle_count = 400
         cycle.current_state = StateVector(
@@ -288,22 +282,15 @@ class TestRBTAEnforcement:
         for mod_id in list(cycle.rbta._bounds.keys()):
             cycle.rbta.update_bounds(mod_id, tiny)
 
-    def test_terminate_skips_feedback_and_consolidation(self):
-        """TERMINATE (3+ violations) → STAY, no learn/consolidation, M3 trace kept."""
+    def test_terminate_skips_feedback(self):
+        """TERMINATE forces a neutral action and skips learning."""
         cycle = CognitiveCycle.build_for_env(size=5, seed=42)
         self._tighten_all_bounds(cycle)
         metrics = cycle.step()
         assert metrics.rbta_action == "TERMINATE"
         assert metrics.violations_count >= 3
         assert metrics.module_timings.get("gprime_learn", 0.0) == 0.0
-        assert metrics.module_timings.get("consolidation", 0.0) == 0.0
         assert metrics.action_taken == cycle.env.stay_action
-        assert cycle.consolidation.m3.count() == 1
-        [episode] = cycle.consolidation.m3.recent_episodes(1)
-        assert episode.planner_mode == "rbta_safe_mode"
-        assert episode.trajectory_id == 0
-        assert episode.path_length == 1
-        assert episode.task_id == cycle._current_task_id
 
     def test_terminate_continuous_uses_zero_vector(self):
         """CORE-A01: continuous TERMINATE must not pass stay_action int to step."""
@@ -359,8 +346,8 @@ class TestRBTAEnforcement:
             PredictionEngine.predict = orig
         assert during <= 1
 
-    def test_interrupt_skips_consolidation_when_post_check_fires(self):
-        """Post-cycle INTERRUPT skips consolidation on same cycle."""
+    def test_tight_regulator_bounds_trigger_enforcement(self):
+        """Tight regulator bounds trigger post-cycle enforcement."""
         from phca.config import ResourceBounds
 
         cycle = CognitiveCycle.build_for_env(size=5, seed=42)
@@ -378,18 +365,14 @@ class TestRBTAEnforcement:
         cycle.step()
         metrics = cycle.step()
         assert metrics.rbta_action in ("INTERRUPT", "TERMINATE")
-        if metrics.rbta_action == "INTERRUPT":
-            assert metrics.module_timings.get("consolidation", 0.0) == 0.0
 
-    def test_10x10_noisy_moving_obstacle_observation_to_action_records_m3(self):
-        """End-to-end smoke test for 10x10 GridWorld with sensor noise and obstacle drift."""
+    def test_10x10_moving_obstacle_observation_to_action(self):
+        """Exercise a changing obstacle between observation and action cycles."""
         cycle = CognitiveCycle.build_for_env(
             size=10,
             seed=42,
             use_mlp=True,
             obstacles=[(1, 1), (2, 2), (3, 3), (4, 4)],
-            noise_profile="gaussian",
-            noise_intensity=0.02,
         )
         assert cycle.gprime.position_dim == 100
 
@@ -406,40 +389,7 @@ class TestRBTAEnforcement:
 
         second = cycle.step()
         assert second.action_taken in range(5)
-        assert cycle.consolidation.m3.count() >= 2
-        recent = cycle.consolidation.m3.recent_episodes(1)[0]
-        assert recent.goal_pos == tuple(cycle.env.goal_pos)
-        assert recent.path_length >= 1
-        assert recent.action_taken.shape == (cycle.env.action_space_size,)
-
-    def test_her_replay_uses_successful_planner_trajectory(self):
-        """Successful fallback/planner trajectories should replay into G'."""
-        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
-        state = StateVector(
-            values=np.zeros(cycle.state_dim, dtype=np.float32),
-            precision=np.ones(cycle.state_dim, dtype=np.float32),
-            timestamp=0.0,
-        )
-        action = np.zeros(cycle.env.action_space_size, dtype=np.float32)
-        action[cycle.env.stay_action] = 1.0
-        for step in range(2):
-            cycle.consolidation.m3.store_episode(
-                state,
-                action,
-                state,
-                0.1,
-                timestamp=step,
-                trajectory_id=3,
-                planner_mode="bfs",
-                trajectory_success=(step == 1),
-                path_length=step + 1,
-            )
-
-        steps = cycle._replay_m3_planner_successes()
-
-        assert steps > 0
-        assert cycle._m3_her_total >= steps
-
+        assert np.isfinite(second.prediction_error)
 
 class TestActionRationaleEnrichment:
     """Phase 14: action_rationale explain fields on all selection paths."""
@@ -452,7 +402,7 @@ class TestActionRationaleEnrichment:
 
     def test_discrete_prediction_rationale_fields(self):
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True,
-            interventions=InterventionConfig(disable_blended_scorer=False, adaptive_confidence_gating=False))
+            interventions=InterventionConfig(disable_blended_scorer=False))
         cycle.cycle_count = 400
         self._state(cycle)
         mock_rng = MagicMock()

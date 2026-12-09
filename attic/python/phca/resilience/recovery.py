@@ -78,10 +78,6 @@ class RecoveryManager:
                 )
             actions.append(RecoveryAction.EMERGENCY_RECOVERY)
 
-        elif mode == "F5":
-            cycle.consolidation.force_step(cycle.cycle_count)
-            actions.append(RecoveryAction.FORCE_CONSOLIDATION)
-
         return actions
 
     def _update_mitigation(self, cycle: "CognitiveCycle") -> None:

@@ -1,17 +1,15 @@
 """Emergency fallback controller — instinctive behavior under critical conditions.
 
-Monitors BOTH belief entropy AND failure detector events to trigger
-simple instinctive behavior (STAY in GridWorld, zero-torque in continuous
-environments) when the cognitive cycle enters a critical state.
+The cycle uses smoothed belief entropy to select STAY in GridWorld or
+zero-torque in continuous environments. It no longer supplies detector
+events to this controller's optional failure-cascade interface.
 
 Dual-signal approach:
   1. Entropy signal: EMA-smoothed belief entropy crossing threshold.
   2. Failure cascade: any FailureDetector event (B1/B4/B5/C1/F5/E1)
      repeated within a window triggers emergency.
 
-This elevates the architecture from research-grade to industrial-grade
-by ensuring the agent never acts arbitrarily under high uncertainty OR
-when the failure detection pipeline detects imminent collapse.
+These heuristics are experimental and do not establish operational safety.
 """
 
 from __future__ import annotations

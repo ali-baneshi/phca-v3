@@ -1,0 +1,374 @@
+Historical excerpts of episodic replay, consolidation, and mixed tests.
+These fragments are not standalone modules. Their complete original context
+is available at 1e9d590 in Git; exclusive modules and tests are archived nearby.
+
+M3 storage in the cycle
+=======================
+
+    def _store_m3_episode(
+        self,
+        metrics: CycleMetrics,
+        action_vec: np.ndarray,
+        next_state: StateVector,
+        *,
+        planner_mode: Optional[str] = None,
+        state_before: StateVector | None = None,
+        action_rationale: dict | None = None,
+        goal_drive_id: int | None = None,
+    ) -> None:
+        """Store transition plus planner trajectory metadata for offline replay."""
+        if not self.interventions.enable_m3_write:
+            return
+        episode_state = state_before if state_before is not None else self.current_state
+        if episode_state is None:
+            return
+        if action_vec is None:
+            return
+        rationale = (
+            action_rationale
+            if action_rationale is not None
+            else self.last_action_rationale or {}
+        )
+        mode = planner_mode or str(
+            rationale.get("selector_mode")
+            or rationale.get("decision_reason")
+            or rationale.get("mechanism")
+            or ""
+        )
+        goal_pos = self.env.get_goal_position() if hasattr(self.env, "get_goal_position") else None
+        if goal_pos is not None:
+            goal_pos = (int(goal_pos[0]), int(goal_pos[1]))
+        m3_drive_id = (
+            goal_drive_id
+            if goal_drive_id is not None
+            else self.current_goal.drive_id if self.current_goal else None
+        )
+        self._planner_path_length += 1
+        self.consolidation.m3.store_episode(
+            state_before=episode_state,
+            action_taken=action_vec,
+            state_after=next_state,
+            prediction_error=metrics.prediction_error,
+            confidence=metrics.prediction_confidence,
+            drive_id=m3_drive_id,
+            task_id=self._current_task_id,
+            timestamp=self.cycle_count,
+            trajectory_id=self._planner_trajectory_id,
+            planner_mode=mode,
+            trajectory_success=metrics.goal_reached,
+            goal_pos=goal_pos,
+            path_length=self._planner_path_length,
+        )
+        if metrics.goal_reached:
+            self._planner_trajectory_id += 1
+            self._planner_path_length = 0
+
+
+M3 replay budget
+================
+
+    def set_m3_replay_budget(self, budget: int) -> None:
+        """Cap M3 episodic replay steps injected into G′ per learn cycle."""
+        self._m3_replay_budget = max(0, int(budget))
+
+
+M3 replay methods
+=================
+
+    def _replay_m3_prior_tasks(self) -> int:
+        """Sample prior-task M3 episodes into G′ when forgetting mitigation is active.
+
+        Uses PER (prioritized experience replay) sampling when the M3 instance
+        supports it.  Falls back to stratified random sampling for backward
+        compatibility.
+
+        Note on throttling: this method is called from the G′ learning block
+        (``_run_learning_phase``) which may be throttled to every other cycle
+        via ``_should_skip_gprime_learn`` / ``STEADY_STATE_GPRIME_SKIP_MOD=2``.
+        During the first 100 cycles after a task switch (``_forgetting_mitigation_active``)
+        the throttle is bypassed and this runs every cycle.
+
+        Returns:
+            Number of gradient steps taken.
+        """
+        if not self._forgetting_mitigation_active:
+            return 0
+        if not isinstance(self.gprime, WorldModelMLP):
+            return 0
+        prior_id = self._current_task_id
+        if prior_id <= 0:
+            _log(logger, "debug", "cycle.m3_replay.skipped_no_prior_task",
+                 prior_id=prior_id, cycle=self.cycle_count)
+            return 0
+        if not self.interventions.enable_m3_write:
+            _log(logger, "debug", "cycle.m3_replay.skipped_write_disabled",
+                 cycle=self.cycle_count)
+            return 0
+        if not self.m3_gprime_replay_effective:
+            _log(logger, "debug", "cycle.m3_replay.skipped_gprime_uncoupled",
+                 cycle=self.cycle_count, gprime_type=type(self.gprime).__name__)
+            return 0
+        m3 = self.consolidation.m3
+        boost_mult = 2 if getattr(self.gprime, "replay_boost", False) else 1
+        n_budget = self._m3_replay_budget * boost_mult
+
+        if hasattr(m3, "sample_episodes_per"):
+            # D-168: task_id=None samples ALL tasks (current + prior).  PER prioritises
+            # high-error transitions, so prior-task episodes (which the model has likely
+            # forgotten → higher error) naturally dominate.  The fallback path below
+            # excludes current-task episodes by design — the two paths are intentionally
+            # asymmetric: PER relies on priority to suppress current-task dilution,
+            # while stratified sampling needs explicit filtering.
+            episodes = m3.sample_episodes_per(
+                n_budget, task_id=None,
+                alpha=PER_ALPHA, beta=self._per_beta,
+            )
+        else:
+            _log(logger, "debug", "cycle.m3_replay.fallback_stratified")
+            episodes = m3.sample_prior_task_episodes(n_budget, self._current_task_id)
+
+        if not episodes:
+            return 0
+        steps, priority_updates = self.gprime.learn_m3_episodes(episodes)
+        if priority_updates and hasattr(m3, "batch_update_priorities"):
+            m3.batch_update_priorities(priority_updates)
+        elif priority_updates:
+            _log(logger, "debug", "cycle.m3_replay.no_batch_update",
+                 has_m3=hasattr(m3, "batch_update_priorities"))
+        return steps
+
+    def _replay_m3_planner_successes(self) -> int:
+        """HER-style replay from successful planner/fallback trajectories."""
+        if not self.interventions.enable_m3_write:
+            return 0
+        if self._m3_her_budget <= 0:
+            return 0
+        if not hasattr(self.gprime, "learn_m3_episodes"):
+            return 0
+        m3 = self.consolidation.m3
+        if not hasattr(m3, "sample_successful_trajectory_episodes"):
+            return 0
+        episodes = m3.sample_successful_trajectory_episodes(self._m3_her_budget)
+        if not episodes:
+            return 0
+        steps, priority_updates = self.gprime.learn_m3_episodes(episodes, lr_scale=0.5)
+        if priority_updates and hasattr(m3, "batch_update_priorities"):
+            m3.batch_update_priorities(priority_updates)
+        self._m3_her_total += int(steps)
+        return int(steps)
+
+
+MLP episodic replay method
+==========================
+
+    def learn_m3_episodes(
+        self, episodes: list, lr_scale: float = 1.0,
+    ) -> Tuple[int, List[Tuple[int, float]]]:
+        """Extra gradient steps from M3 episodic transitions (continual replay).
+
+        Also injects transitions into the internal FIFO buffer so later
+        mini-batch replay can resample them.
+
+        Computes per-episode current prediction error for PER priority updates.
+
+        Args:
+            episodes: List of EpisodeRecord objects.
+            lr_scale: Additional LR multiplier (default 1.0; consolidation uses 0.1).
+
+        Returns:
+            Tuple of (steps, priority_updates):
+                steps: Number of gradient steps taken.
+                priority_updates: List of ``(episode_id, current_error)`` tuples
+                    for PER priority updates.
+        """
+        if not episodes:
+            return (0, [])
+        effective_lr = self.lr * 0.5 * lr_scale
+        steps = 0
+        priority_updates: List[Tuple[int, float]] = []
+        for ep in episodes:
+            state_before = getattr(ep, "state_before", None)
+            state_after = getattr(ep, "state_after", None)
+            action = getattr(ep, "action_taken", None)
+            ep_id = getattr(ep, "episode_id", None)
+            if state_before is None or state_after is None or action is None:
+                continue
+            x = np.concatenate([
+                state_before.values.astype(np.float32),
+                np.asarray(action, dtype=np.float32).reshape(-1),
+            ])
+            target = state_after.values.astype(np.float32)
+            if len(self._replay_buffer) < self.replay_capacity:
+                self._replay_buffer.append((x.copy(), target.copy()))
+            else:
+                self._replay_buffer[self._replay_idx % self.replay_capacity] = (
+                    x.copy(),
+                    target.copy(),
+                )
+            self._replay_idx += 1
+            z1, z2, out = self._forward(x)
+            current_error = float(np.mean((out - target) ** 2))
+            if ep_id is not None:
+                priority_updates.append((int(ep_id), current_error))
+            grad = self._backward(x, z1, z2, out, target)
+            self._apply_gradient(grad, lr=effective_lr)
+            steps += 1
+        return (steps, priority_updates)
+
+
+M3 edge tests
+=============
+
+class TestM3EdgeCases:
+    """M3 Episodic Memory boundary conditions."""
+
+    def test_m3_empty_consolidation(self):
+        """Consolidation with no episodes should log warning, not crash."""
+        m3 = M3EpisodicMemory(state_dim=4, action_dim=2)
+        cs = ConsolidationScheduler(
+            m3=m3, state_dim=4,
+            consolidation_interval=10, max_facts_per_cycle=50,
+        )
+        report = cs.step(cycle_count=1, force=True)
+        assert report.success
+        assert report.episodes_processed == 0
+        assert report.facts_generated == 0
+
+    def test_m3_fill_to_capacity_then_evict(self):
+        """Storing past max_episodes should FIFO-evict oldest."""
+        m3 = M3EpisodicMemory(max_episodes=100, state_dim=4, action_dim=2)
+        state = _make_state(4)
+        action = np.zeros(2, dtype=np.float32)
+
+        for i in range(110):
+            m3.store_episode(
+                state_before=state, action_taken=action,
+                state_after=state, prediction_error=0.1,
+                timestamp=i,
+            )
+
+        total = m3.count()
+        assert total <= 100
+
+
+
+M3 chaos tests
+==============
+
+class TestMemoryChaos:
+    """Memory exhaustion and eviction."""
+
+    def test_m3_exact_capacity_boundary(self):
+        """Exactly max_episodes stored → no eviction, count == max."""
+        m3 = M3EpisodicMemory(max_episodes=50, state_dim=4, action_dim=2)
+        state = _make_state(4)
+        action = np.zeros(2, dtype=np.float32)
+
+        for i in range(50):
+            m3.store_episode(
+                state_before=state, action_taken=action,
+                state_after=state, prediction_error=0.1,
+                timestamp=i,
+            )
+
+        assert m3.count() == 50
+
+    def test_m3_evicts_oldest_when_over_capacity(self):
+        """Storing past max_episodes evicts oldest episodes (FIFO)."""
+        m3 = M3EpisodicMemory(max_episodes=50, state_dim=4, action_dim=2)
+        state = _make_state(4)
+        action = np.zeros(2, dtype=np.float32)
+
+        for i in range(60):
+            m3.store_episode(
+                state_before=state, action_taken=action,
+                state_after=state, prediction_error=float(i) * 0.01,
+                timestamp=i,
+            )
+
+        assert m3.count() <= 50, f"count={m3.count()} exceeds max_episodes=50"
+        # Verify earliest timestamps were evicted by checking the minimum timestamp
+        cursor = m3._connection.execute(
+            "SELECT MIN(timestamp) FROM episodes"
+        )
+        min_ts = cursor.fetchone()[0]
+        assert min_ts is not None, "No episodes remain after eviction"
+        assert min_ts >= 10, f"Earliest remaining timestamp {min_ts} < 10, eviction did not preserve recent episodes"
+
+
+
+Memory integration tests
+========================
+
+class TestTrackMemoryStack:
+    def test_m3_task_id_tagging_and_count(self):
+        m3 = M3EpisodicMemory(db_path=":memory:")
+        from phca.config import StateVector
+
+        s0 = StateVector(values=np.zeros(4, dtype=np.float32), precision=np.ones(4))
+        s1 = StateVector(values=np.ones(4, dtype=np.float32), precision=np.ones(4))
+        act = np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        m3.store_episode(s0, act, s1, 0.1, task_id=3)
+        m3.store_episode(s0, act, s1, 0.2, task_id=3)
+        m3.store_episode(s0, act, s1, 0.3, task_id=7)
+        assert m3.count_for_task(3) == 2
+        assert m3.count_for_task(7) == 1
+        sampled = m3.sample_prior_task_episodes(5, before_task_id=5)
+        assert all(ep.task_id is not None and ep.task_id < 5 for ep in sampled)
+
+    def test_m4_facts_after_consolidation_cycles(self):
+        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
+        for _ in range(120):
+            cycle.step()
+        facts = cycle.consolidation.get_semantic_facts(min_confidence=0.0, max_results=20)
+        assert cycle.consolidation.get_stats()["total_facts_stored"] >= 0
+        if facts:
+            assert hasattr(facts[0], "fact_type")
+
+    def test_m3_replay_reaches_gprime(self):
+        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
+        cycle.set_m3_replay_budget(4)
+        cycle.on_task_boundary(0)
+        for _ in range(40):
+            cycle.step()
+        cycle.on_task_boundary(1)
+        before = cycle._m3_replay_total
+        for _ in range(40):
+            cycle.step()
+        assert cycle._m3_replay_total > before
+
+
+
+Planner trajectory replay test
+==============================
+
+    def test_her_replay_uses_successful_planner_trajectory(self):
+        """Successful fallback/planner trajectories should replay into G'."""
+        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
+        state = StateVector(
+            values=np.zeros(cycle.state_dim, dtype=np.float32),
+            precision=np.ones(cycle.state_dim, dtype=np.float32),
+            timestamp=0.0,
+        )
+        action = np.zeros(cycle.env.action_space_size, dtype=np.float32)
+        action[cycle.env.stay_action] = 1.0
+        for step in range(2):
+            cycle.consolidation.m3.store_episode(
+                state,
+                action,
+                state,
+                0.1,
+                timestamp=step,
+                trajectory_id=3,
+                planner_mode="bfs",
+                trajectory_success=(step == 1),
+                path_length=step + 1,
+            )
+
+        steps = cycle._replay_m3_planner_successes()
+
+        assert steps > 0
+        assert cycle._m3_her_total >= steps
+
+
+

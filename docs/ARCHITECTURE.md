@@ -1,25 +1,40 @@
 # Architecture
 
-Status: describes synchronous execution at `42364c3`; verified 2026-12-01.
+Status: current synchronous execution; checked against the working tree on 2026-12-09.
 
-`phca.core.cycle.CognitiveCycle.step` orchestrates the default run:
+`phca.core.cycle.CognitiveCycle.step` runs synchronously:
 
-1. Read and sanitize the observation, retaining prior state on sensor failure.
-2. Write sensory and working memory, then predict with the world model.
-3. Update motivation, regulation, attention, grounding and the composition
-   description; run a resource preflight check.
-4. Select an action and step the environment. The default discrete selector uses
-   geometry; the optional selector scores candidates using predictions.
-5. Calculate prediction error and update learning and episodic memory.
-6. Check resource bounds again, run failure detection and recovery, and perform
-   scheduled consolidation when permitted.
-7. Publish metrics and optional traces, then advance the cycle counter.
+1. Read and sanitize an environment observation, using the previous value for
+   failed sensors. Write sensory and working memory and predict the next state.
+2. Choose a goal, update the adaptive regulator and grounding, and run an RBTA
+   preflight check. The CLI grid fixes the goal to navigation; the direct
+   library builder can still enable the experimental MDIM drives.
+3. Select and execute an action. With a known goal, the default grid selector
+   uses Manhattan or BFS geometry. With an unknown goal it follows a simple
+   frontier based on the observed map. Neither uses candidate model predictions.
+4. Calculate prediction error and update the NumPy MLP using its bounded replay
+   buffer. `--learning off` disables its weight updates.
+5. Check resource bounds again, publish metrics and optional traces, and advance
+   the counter. A terminal environment transition resets the environment and
+   model episode state.
 
-The numbered labels in old diagrams are historical labels for substeps, not
-evidence that those labels are independent components. The CLI enables the
-timing-independent resource policy. Library users who construct a cycle directly
-receive real-time checks by default.
+The learned selector evaluates predicted candidate states together with
+confidence and geometric distance. Ties normally defer to the geometric
+planner. When an RBTA interrupt limits candidate evaluation, it uses the known
+geometric action or a neutral action and records `rbta_limited_fallback`.
+The random selector samples an action from a separate seeded stream. Sensor,
+entropy and resource overrides can affect these paths.
 
-Modules under `attic/` are historical and are not installed. The implementation
-still contains experimental library paths beyond the supported CLI. See
-[limitations](LIMITATIONS.md) before interpreting results.
+The CLI uses timing-independent RBTA: it does not enforce wall-clock time or
+time-derived energy limits. Formula-based memory estimates, the model's
+operation-count energy estimate, available entropy signals and sensor failures
+remain checked. The checks are heuristic, not measurements of actual resource
+use or a safety guarantee. Direct library builders default to real-time checks.
+
+Pendulum uses a continuous candidate-action selector and requires the optional
+Gymnasium extra. The older MuJoCo environment adapter remains experimental.
+The removed attention, episodic/consolidation, TSPL, and detector/recovery
+paths and their tests are in `attic/`; the cycle retains entropy-triggered
+neutral actions. The standalone fallback controller can accept failure events,
+but the cycle no longer feeds it detector events. Old numbered diagrams and
+specifications are historical, not descriptions of the current cycle.

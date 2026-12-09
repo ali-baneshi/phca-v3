@@ -22,8 +22,6 @@ def _learned_cycle(tie_policy: str, *, size: int = 10, seed: int = 0) -> Cogniti
         size=size, seed=seed,
         interventions=InterventionConfig(
             disable_blended_scorer=False,
-            before_blended_warmup_cycles=0,
-            adaptive_confidence_gating=False,
             tie_policy=tie_policy,
         ),
     )
@@ -93,6 +91,35 @@ def test_flat_scores_do_not_default_to_the_first_candidate(monkeypatch) -> None:
     assert cycle._select_action() != MOVE_N
 
 
+def test_interrupt_uses_geometry_without_scoring_the_first_candidate(monkeypatch) -> None:
+    cycle = _learned_cycle("defer")
+    cycle.step()
+    _place_agent_away_from_north_route(cycle)
+    cycle._rbta_action_candidate_limit = 1
+    predictions = []
+    original_predict = cycle.engine.predict
+
+    def record(*args, **kwargs):
+        predictions.append(1)
+        return original_predict(*args, **kwargs)
+
+    monkeypatch.setattr(cycle.engine, "predict", record)
+    assert cycle._select_action() == 2
+    assert predictions == []
+    assert cycle.last_action_rationale["selector_mode"] == "rbta_limited_fallback"
+
+
+def test_interrupt_without_known_goal_uses_neutral_action(monkeypatch) -> None:
+    cycle = _learned_cycle("defer")
+    cycle.step()
+    cycle._rbta_action_candidate_limit = 1
+    cycle._task_lock = True
+    monkeypatch.setattr(cycle.env, "get_goal_position", lambda: None)
+
+    assert cycle._select_action() == cycle.env.stay_action
+    assert cycle.last_action_rationale["selector_mode"] == "rbta_limited_fallback"
+
+
 def test_random_tie_policy_is_seeded_and_stays_within_tied_candidates(monkeypatch) -> None:
     picks = []
     for _ in range(2):
@@ -111,6 +138,21 @@ def test_random_tie_policy_is_seeded_and_stays_within_tied_candidates(monkeypatc
 
     assert picks[0] == picks[1], "random tie-breaking must be reproducible for a fixed seed"
     assert len(set(picks[0])) > 1, "random tie-breaking should not collapse to one action"
+
+
+def test_random_ties_use_the_run_seed(monkeypatch) -> None:
+    sequences = []
+    for seed in (7, 8):
+        cycle = _learned_cycle("random", seed=seed)
+        cycle.step()
+        _place_agent_away_from_north_route(cycle)
+        _flat_scores(monkeypatch, cycle)
+        sequence = []
+        for _ in range(20):
+            sequence.append(cycle._select_action())
+            cycle.cycle_count += 1
+        sequences.append(sequence)
+    assert sequences[0] != sequences[1]
 
 
 def test_first_policy_reproduces_historical_index_order(monkeypatch) -> None:
@@ -151,8 +193,6 @@ def test_scramble_control_is_seeded_and_changes_candidate_predictions() -> None:
             size=5, seed=0,
             interventions=InterventionConfig(
                 disable_blended_scorer=False,
-                before_blended_warmup_cycles=0,
-                adaptive_confidence_gating=False,
                 prediction_mode=mode,
             ),
         )

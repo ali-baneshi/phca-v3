@@ -13,7 +13,6 @@ import numpy as np
 from phca.asi.sanitizer import ASISanitizer
 from phca.config import ASIStatus, ResourceBounds
 from phca.core.cycle import CognitiveCycle
-from phca.memory.m3_episodic import M3EpisodicMemory
 from phca.regulation.rbta_enforcer import RBTAEnforcer, EnforcerAction
 
 
@@ -125,47 +124,6 @@ class TestModuleChaos:
 
 
 # ── Memory Exhaustion Chaos ────────────────────────────────────
-
-
-class TestMemoryChaos:
-    """Memory exhaustion and eviction."""
-
-    def test_m3_exact_capacity_boundary(self):
-        """Exactly max_episodes stored → no eviction, count == max."""
-        m3 = M3EpisodicMemory(max_episodes=50, state_dim=4, action_dim=2)
-        state = _make_state(4)
-        action = np.zeros(2, dtype=np.float32)
-
-        for i in range(50):
-            m3.store_episode(
-                state_before=state, action_taken=action,
-                state_after=state, prediction_error=0.1,
-                timestamp=i,
-            )
-
-        assert m3.count() == 50
-
-    def test_m3_evicts_oldest_when_over_capacity(self):
-        """Storing past max_episodes evicts oldest episodes (FIFO)."""
-        m3 = M3EpisodicMemory(max_episodes=50, state_dim=4, action_dim=2)
-        state = _make_state(4)
-        action = np.zeros(2, dtype=np.float32)
-
-        for i in range(60):
-            m3.store_episode(
-                state_before=state, action_taken=action,
-                state_after=state, prediction_error=float(i) * 0.01,
-                timestamp=i,
-            )
-
-        assert m3.count() <= 50, f"count={m3.count()} exceeds max_episodes=50"
-        # Verify earliest timestamps were evicted by checking the minimum timestamp
-        cursor = m3._connection.execute(
-            "SELECT MIN(timestamp) FROM episodes"
-        )
-        min_ts = cursor.fetchone()[0]
-        assert min_ts is not None, "No episodes remain after eviction"
-        assert min_ts >= 10, f"Earliest remaining timestamp {min_ts} < 10, eviction did not preserve recent episodes"
 
 
 # ── Nightly stress G' MEM bound alignment (D-132) ─────────────

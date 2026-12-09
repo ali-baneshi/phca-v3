@@ -1,0 +1,255 @@
+Historical excerpts for removed attention, TSPL, and recovery wiring.
+These fragments are not standalone modules. The complete pre-removal source
+and mixed tests are available at 1e9d590 in Git.
+
+TSPL cycle updates
+==================
+
+        # Step 7: TSPL P-Stream update
+        mlp_accuracy = None
+        if isinstance(self.gprime, WorldModelMLP):
+            mlp_accuracy = self.gprime.get_prediction_accuracy(
+                learning_state.values, action_vec, next_state.values
+            )
+        t4 = time.perf_counter()
+        if self.interventions.enable_tspl and self.tspl_world_model_coupled:
+            theta_new, _ = self.tspl.update(
+                StreamID.P_STREAM,
+                metrics.prediction_error,
+                learning_state,
+                learning_prediction,
+                gradient=None,
+                accuracy_override=mlp_accuracy,
+            )
+            bias = theta_new.get("gprime")
+            if (self.interventions.enable_gprime_learn and bias is not None
+                    and hasattr(self.gprime, "set_tspl_bias")):
+                self.gprime.set_tspl_bias(bias)
+        elif self.interventions.enable_tspl and not self.tspl_world_model_coupled:
+            # Discrete/graph G' cannot consume TSPL bias — skip theater update.
+            metrics.module_timings.setdefault("tspl_skipped_uncoupled", 0.0)
+        metrics.module_timings["tspl"] = (time.perf_counter() - t4) * 1000
+        # Honesty flags for Observatory / diagnostics
+        self.last_action_rationale.setdefault(
+            "tspl_world_model_coupled", self.tspl_world_model_coupled,
+        )
+        self.last_action_rationale.setdefault(
+            "gprime_coverage_ratio", self.gprime_coverage_ratio,
+        )
+
+
+Attention weighting
+===================
+
+            t_attn = time.perf_counter()
+            if self.interventions.enable_attention:
+                attention_chunks = self.attention.select(
+                    self.m2.chunks, self.current_goal,
+                    prediction=self.last_prediction,
+                )
+                for chunk in attention_chunks:
+                    self.attention.update_precision(
+                        chunk.chunk_id, self._last_prediction_error,
+                    )
+                if attention_chunks:
+                    weights = np.array([c.salience for c in attention_chunks])
+                    w_sum = weights.sum()
+                    if w_sum > 1e-8:
+                        weights = weights / w_sum
+                    else:
+                        weights = np.ones_like(weights) / max(len(weights), 1)
+                    if len(weights) >= self.state_dim:
+                        self._attention_weights = weights[:self.state_dim]
+                    else:
+                        reps = int(np.ceil(self.state_dim / max(len(weights), 1)))
+                        self._attention_weights = np.tile(weights, reps)[:self.state_dim]
+                else:
+                    self._attention_weights = np.ones(self.state_dim, dtype=np.float32)
+            else:
+                self._attention_weights = np.ones(self.state_dim, dtype=np.float32)
+            metrics.module_timings["attn"] = (time.perf_counter() - t_attn) * 1000
+
+
+Continual task hooks
+====================
+
+    def on_task_boundary(self, task_id: int) -> None:
+        """Called by Level-4 runner on task switch — enable anti-forgetting hooks."""
+        self._current_task_id = task_id
+        self.tspl.protect_parameters(lambda_boost=0.05)
+        self._forgetting_mitigation_active = True
+        self._replay_boost_activated_cycle = self.cycle_count
+        self._last_goal_pos = None
+        if hasattr(self.gprime, "reset"):
+            self.gprime.reset()
+
+    def on_forgetting_detected(self) -> None:
+        """B4 recovery: replay boost + halve P-Stream learning rate."""
+        self._forgetting_mitigation_active = True
+        self._replay_boost_activated_cycle = self.cycle_count
+        if isinstance(self.gprime, WorldModelMLP):
+            self.gprime.replay_boost = True
+        cfg = self.tspl.configs[StreamID.P_STREAM]
+        cfg.alpha = max(0.01, cfg.alpha * 0.5)
+
+    def record_task_baseline(self, task_id: int, goal_rate: float) -> None:
+        """Store end-of-task accuracy baseline for B4 / forgetting metrics."""
+        self._task_goal_baselines[task_id] = goal_rate
+
+    def record_task_eval(self, task_id: int, goal_reached: bool) -> None:
+        """Append eval-cycle goal outcome for per-task tracking."""
+        history = self._task_eval_history.setdefault(task_id, [])
+        history.append(float(goal_reached))
+        if len(history) > 100:
+            history[:] = history[-100:]
+
+    def _current_task_goal_rate(self) -> Optional[float]:
+        tid = self._current_task_id
+        hist = self._task_eval_history.get(tid, [])
+        if not hist:
+            return None
+        window = hist[-20:]
+        return float(np.mean(window))
+
+
+Recovery snapshot
+=================
+
+    def _build_resilience_snapshot(
+        self,
+        metrics: Optional[CycleMetrics] = None,
+    ) -> CycleSnapshot:
+        """Build detector input from current cycle signals."""
+        m = metrics or (self.metrics_history[-1] if self.metrics_history else CycleMetrics())
+        recent = self.metrics_history[-20:]
+        rbta_hist = [h.rbta_action for h in self.metrics_history[-5:]]
+        actions = [h.action_taken for h in recent if h.action_taken >= 0]
+        errors = [h.prediction_error for h in recent]
+        confs = [h.prediction_confidence for h in recent]
+        deficits = {}
+        if hasattr(self.mdim, "drives"):
+            deficits = {
+                name: float(d.deficit)
+                for name, d in self.mdim.drives.items()
+            }
+        selector_mode = str(
+            (getattr(self, "last_action_rationale", {}) or {}).get("selector_mode") or ""
+        )
+        return CycleSnapshot(
+            cycle_id=self.cycle_count,
+            prediction_error=m.prediction_error,
+            prediction_confidence=m.prediction_confidence,
+            wm_entropy_proxy=float(
+                np.mean(list(self.belief_entropies.values()))
+                if self.belief_entropies else 0.5
+            ),
+            mdim_deficits=deficits,
+            rbta_action_history=rbta_hist,
+            module_timings=dict(m.module_timings),
+            unique_actions_recent=len(set(actions)) if actions else 0,
+            per_task_goal_rate=self._current_task_goal_rate(),
+            per_task_baseline_goal_rate=self._task_goal_baselines.get(self._current_task_id),
+            recent_prediction_errors=errors,
+            recent_actions=actions,
+            recent_confidences=confs,
+            extra={
+                "goal_reached": bool(getattr(m, "goal_reached", False)),
+                "selector_mode": selector_mode,
+            },
+        )
+
+
+MLP TSPL bias
+=============
+
+    def set_tspl_bias(self, bias: Optional[np.ndarray]) -> None:
+        """Set learned bias from TSPL (AF-002 compatibility).
+
+        Clamps bias norm to ≤1.0 to prevent corruption of MLP output
+        when the TSPL delta-rule produces extreme values.
+        """
+        if bias is not None:
+            bias_arr = bias.astype(np.float32) if isinstance(bias, np.ndarray) else np.zeros(self.state_dim, dtype=np.float32)
+            bias_norm = float(np.linalg.norm(bias_arr))
+            if bias_norm > 1.0:
+                bias_arr = bias_arr / bias_norm  # project to unit sphere
+            self._tspl_bias = bias_arr
+
+
+Skill tests
+===========
+
+class TestIT31_SkillCompilation:
+    """IT-3.1-5: P-Stream skill compilation through cycle."""
+
+    def test_cycle_does_not_interfere_with_skill(self):
+        """Running cycles should not cause errors in skill state."""
+        cycle = CognitiveCycle.build_for_env(size=5, seed=42)
+        cycle.run(n_cycles=20)
+        assert cycle.tspl.skill_compiled is not None
+        assert isinstance(cycle.tspl.skill_accuracy, float)
+        assert 0.0 <= cycle.tspl.skill_accuracy <= 1.0
+
+    def test_run_resets_skill_state_on_rebuild(self):
+        """Fresh cycle should have clean skill state."""
+        cycle1 = CognitiveCycle.build_for_env(size=5, seed=42)
+        cycle1.run(n_cycles=10)
+        cycle2 = CognitiveCycle.build_for_env(size=5, seed=42)
+        assert cycle2.tspl.skill_compiled is False or cycle2.tspl.compiled_skill_ids == []
+
+Recovery contract tests
+=======================
+
+class TestResilienceContracts:
+    def test_resilience_runs_after_rbta_in_cycle(self):
+        src = (_PHCA / "core" / "cycle.py").read_text(encoding="utf-8")
+        rbta_pos = src.index("self.rbta.check_cycle")
+        res_pos = src.index("self._resilience_detector.detect")
+        assert res_pos > rbta_pos, "Resilience detect must run after RBTA check_cycle"
+
+    def test_b4_recovery_calls_on_forgetting_detected(self):
+        src = (_PHCA / "resilience" / "recovery.py").read_text(encoding="utf-8")
+        assert "on_forgetting_detected" in src
+
+
+
+Recovery integration tests
+==========================
+
+class TestTrackResilienceFalsification:
+    def test_stable_run_rare_failure_events(self):
+        cycle = CognitiveCycle.build_for_env(size=5, seed=99, use_mlp=True)
+        total_events = 0
+        for _ in range(200):
+            m = cycle.step()
+            total_events += len(m.failure_events)
+        # MLP with SGD momentum converges faster, triggering B5 (mode collapse
+        # detection) more consistently. This is expected — the model reaches
+        # high confidence + deterministic action faster. The threshold accounts
+        # for all-cycles-flagged in the worst case.
+        assert total_events <= 200
+
+    def test_recovery_manager_tracks_and_clears_active(self):
+        from phca.resilience import RecoveryManager
+        from phca.resilience.types import FailureCategory, FailureEvent
+
+        cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
+        cycle.record_task_baseline(0, 0.8)
+        cycle.record_task_eval(0, 0.1)
+        mgr = RecoveryManager(recovery_window=10, stable_cycles=1)
+        event = FailureEvent(
+            mode_id="B4",
+            category=FailureCategory.CATASTROPHIC_FORGETTING,
+            severity=3.0,
+            cycle_id=1,
+            measured=0.1,
+            threshold=0.4,
+        )
+        mgr.apply(cycle, [event])
+        assert mgr.any_active()
+        for _ in range(5):
+            cycle.record_task_eval(0, True)
+            cycle.step()
+            mgr._update_mitigation(cycle)
+        assert not mgr.any_active()
+

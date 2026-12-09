@@ -5,8 +5,6 @@ import numpy as np
 
 from phca.config import StateVector
 from phca.core.cycle import CognitiveCycle
-from phca.resilience.detector import FailureDetector
-from phca.resilience.types import CycleSnapshot
 
 
 def _ready_cycle(size: int = 10, seed: int = 44) -> CognitiveCycle:
@@ -47,33 +45,3 @@ def test_geometry_scores_populated_when_navigating():
     assert len(cycle.last_candidate_scores) == env.action_space_size
     assert cycle.last_action_rationale.get("mechanism") == "greedy_fallback"
     assert isinstance(action, (int, np.integer))
-
-
-def test_b5_suppressed_when_at_goal_geometry():
-    det = FailureDetector()
-    snap = CycleSnapshot(
-        cycle_id=100,
-        recent_confidences=[0.995] * 20,
-        recent_actions=[4] * 20,
-        extra={
-            "goal_reached": True,
-            "selector_mode": "pure_geometry_ablation",
-        },
-    )
-    assert det._detect_b5(snap) == []
-
-
-def test_b5_still_fires_off_goal():
-    det = FailureDetector()
-    snap = CycleSnapshot(
-        cycle_id=100,
-        recent_confidences=[0.995] * 20,
-        recent_actions=[4] * 20,
-        extra={
-            "goal_reached": False,
-            "selector_mode": "pure_geometry_ablation",
-        },
-    )
-    events = det._detect_b5(snap)
-    assert len(events) == 1
-    assert events[0].mode_id == "B5"

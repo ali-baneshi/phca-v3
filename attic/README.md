@@ -12,8 +12,9 @@ from Git as described below.
   `extend-exclude` includes `attic`.
 - `.dockerignore` — `attic/` is excluded from images.
 
-Nothing outside `attic/` may import from it. Restoring an item means moving it
-back with `git mv` and re-adding its dependencies and tests.
+Nothing outside `attic/` may import from it. Restoration requires the original
+integration and dependencies as well as its tests; recovery pointers below
+identify their historical context.
 
 ## v0.2 additions (2026-12-02)
 
@@ -29,6 +30,10 @@ removed, why, and how to recover the code.
 
 | Path | Why removed | Replacement and recovery |
 |---|---|---|
+| `python/phca/asi/noise_injector.py`, `python/phca/asi/tests/test_noise_injector.py`, `python/tests/test_noise_legacy_builder.py` | Sensor-noise simulation was a library-only experimental option with no supported CLI condition | Sensor sanitization remains. For the original integration in the cycle and its mixed obstacle/noise test, use `git show 1e9d590:python/phca/core/cycle.py` and `git show 1e9d590:python/phca/core/tests/test_cycle.py`; restoring the feature also requires its builder arguments. |
+| `python/phca/core/confidence_gating_excerpts.txt`, `python/phca/core/tests/test_confidence_gated_selection.py` | The opt-in and adaptive confidence gates, agreement fallback, and calibration probes are not part of the supported comparisons | Geometry, random, and prediction-scored selectors remain. Excerpts and tests are inert; recover the complete implementation and its intervention options from `1e9d590` if needed. |
+| `python/phca/memory/m3_episodic.py`, `python/phca/consolidation/`, their exclusive tests, `python/phca/core/episodic_replay_excerpts.txt` | Episodic storage, semantic consolidation, prioritized and successful-trajectory replay, and related recovery exceed the reference scope | The MLP keeps its internal replay buffer. This intentionally changes learning, memory-based planning, and direct library APIs. The archive includes focused mixed-test excerpts; recover their complete context from `1e9d590` in Git. |
+| `python/phca/attention/`, `python/phca/learning/`, `python/phca/resilience/`, their exclusive tests, and `python/phca/core/attention_tspl_recovery_excerpts.txt` | Attention-weighted learning, TSPL bias updates, detector-driven recovery and failure cascades exceeded the supported reference comparison | The predictor uses uniform weights, RBTA checks and entropy-triggered neutral actions remain. Their training, signals and direct APIs change; see the original cycle and mixed tests at `1e9d590`. The fallback controller no longer receives detector events from the cycle. |
 | `reproduce_manifest.json`, `benchmarks/async_vs_sync_validation.json` | Historical manifest refers to removed scripts and requirements; the async comparison covers an archived cycle | Kept as historical evidence only. Current verification uses `scripts/gate.sh` and the measurements in `docs/MEASUREMENTS.md`. |
 
 Five `*_before_graph_cut.py` test snapshots were removed from the checkout

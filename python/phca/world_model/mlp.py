@@ -1,19 +1,8 @@
-"""
-PHCA v3.0 — MLP World Model G' (Phase 3.3b).
+"""NumPy feedforward world model for GridWorld and continuous states.
 
-Replaces the Gaussian CPD Bayesian network with a learned
-feedforward MLP for GridWorld state spaces (values ∈ {0, 1, 2}).
-
-Architecture:  Input(89) → Linear(128) → ReLU → Linear(128) → ReLU → Linear(84)
-Loss:          MSE (mean squared error) — supports any target value range.
-Confidence:    exp(-mean_MSE)  (1.0 = perfect, → 0.0 as loss increases)
-
-Pure NumPy — no PyTorch dependency. Manual forward/backward pass.
-Output is LINEAR (no sigmoid) because GridWorld states contain values 0, 1, and 2.
-
-v3.0 References:
-    - §2.2 Definition 2.4b (G' interface)
-    - Phase 3.3b Strategic Report §3.2
+The model predicts the next state from a state and an action, trains using
+gradient updates and bounded replay, and estimates confidence from Monte Carlo
+dropout variance. Layer sizes depend on configuration.
 """
 
 from __future__ import annotations
@@ -103,7 +92,6 @@ def estimated_grid_memory_bytes(state_dim: int, *, gprime: Any = None) -> Dict[s
         "G'": g_mem,
         "PE": max(1_000, state_dim * 4 * 3),
         "PEU": max(500, state_dim * 4),
-        "TSPL-P": max(5_000, state_dim * 4 * 10),
     }
 
 
@@ -164,7 +152,7 @@ def grid_rbta_bounds(
             B_energy=action.B_energy * scale,
             entropy_floor=action.entropy_floor,
         )
-        for mod in ("WM", "PE", "PEU", "TSPL-P"):
+        for mod in ("WM", "PE", "PEU"):
             default = DEFAULT_MODULE_BOUNDS[mod]
             bounds[mod] = ResourceBounds(
                 B_time=scaled_time_bound(sd, default.B_time),
@@ -172,7 +160,7 @@ def grid_rbta_bounds(
                 B_energy=default.B_energy,
                 entropy_floor=default.entropy_floor,
             )
-        for mod in ("MDIM", "CONSOL"):
+        for mod in ("MDIM",):
             default = DEFAULT_MODULE_BOUNDS[mod]
             bounds[mod] = ResourceBounds(
                 B_time=scaled_time_bound(sd, default.B_time),
@@ -180,7 +168,7 @@ def grid_rbta_bounds(
                 B_energy=default.B_energy * scale,
                 entropy_floor=default.entropy_floor,
             )
-        for mod in ("CR", "ATTN", "HPM"):
+        for mod in ("CR", "HPM"):
             default = DEFAULT_MODULE_BOUNDS[mod]
             bounds[mod] = ResourceBounds(
                 B_time=scaled_time_bound(sd, default.B_time),
@@ -246,7 +234,7 @@ class WorldModelMLP:
         self.mc_samples = mc_samples
         self.position_dim = int(position_dim) if position_dim is not None else min(25, state_dim)
         self.rng = np.random.RandomState(seed)
-        self._mc_rng = np.random.RandomState(seed + 1)  # separate RNG for MC Dropout
+        self._mc_rng = np.random.RandomState((seed + 1) % (2**32))
 
         input_dim = state_dim + action_dim
 
@@ -262,8 +250,6 @@ class WorldModelMLP:
         self._last_input: Optional[np.ndarray] = None
         self._last_activations: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
-        # Phase-4 interface stubs (AF-001/002 compatibility)
-        self._tspl_bias: np.ndarray = np.zeros(state_dim, dtype=np.float32)
         # Observability v4: cache last MC per-dim std + mutual_info.
         self._last_mc_per_dim_std: Optional[np.ndarray] = None
         self._last_mutual_info: float = 0.0  # p95-based (used for epistemic conf)
@@ -285,11 +271,6 @@ class WorldModelMLP:
             "position_ce": 0.0,
             "grad_norm": 0.0,
         }
-
-        # Anti-forgetting: larger replay batches + extra steps when active
-        self.replay_boost: bool = False
-        self._replay_boost_batch_mult: float = 1.5
-        self._replay_boost_extra_steps: int = 4
 
         # SGD momentum (default 0.9)
         self._momentum: float = 0.9
@@ -362,18 +343,9 @@ class WorldModelMLP:
         # confidence = 1.0 - 0.5 * mutual_info  (pure epistemic, p95-based)
         confidence = float(np.clip(1.0 - 0.5 * mutual_info, 0.01, 1.0))
 
-        # Apply TSPL learned bias (AF-002 compatibility, safe mode).
-        # Only apply when bias norm is small (< 1.0) to avoid output corruption.
-        _bias_norm = float(np.linalg.norm(self._tspl_bias))
-        if _bias_norm < 1.0:
-            biased_out = mean_out + self._tspl_bias
-        else:
-            biased_out = mean_out
-            self._tspl_bias[:] = 0.0  # reset corrupted bias
-
         return (
             StateVector(
-                values=biased_out.astype(np.float32),
+                values=mean_out.astype(np.float32),
                 precision=np.full(self.state_dim, confidence, dtype=np.float32),
                 timestamp=state.timestamp + 1.0,
                 grounding_level=state.grounding_level,
@@ -388,11 +360,9 @@ class WorldModelMLP:
         state_t1: StateVector,
         error: float,
     ) -> None:
-        """Learn from observed transition via attention-weighted SGD.
+        """Learn from observed transitions using SGD and bounded replay.
 
-        Per-dimension attention weights (`self._attention_weights`) modulate
-        the gradient: dimensions with higher attention produce larger weight
-        updates. Set by cycle.py each step via `gprime._attention_weights`.
+        The reference cycle uses uniform per-dimension learning weights.
 
         Hybrid schedule (G-017 / D-080):
           - Warm-up (`len(replay_buffer) < batch_size`): a single ONLINE
@@ -444,12 +414,6 @@ class WorldModelMLP:
         # buffer and is learned only if sampled into a mini-batch.
         batch_size = self.batch_size
         n_steps = self.train_steps
-        if self.replay_boost:
-            batch_size = min(
-                len(self._replay_buffer),
-                int(self.batch_size * self._replay_boost_batch_mult),
-            )
-            n_steps = self.train_steps + self._replay_boost_extra_steps
         for _ in range(n_steps):
             indices = self.rng.randint(0, len(self._replay_buffer), size=batch_size)
             X = np.stack([self._replay_buffer[i][0] for i in indices]).astype(np.float32)
@@ -457,60 +421,6 @@ class WorldModelMLP:
             Z1, Z2, Out = self._forward_batch(X)
             avg_grad = self._backward_batch(X, Z1, Z2, Out, T, per_dim_weights=self._attention_weights)
             self._apply_gradient(avg_grad, lr=effective_lr)
-
-    def learn_m3_episodes(
-        self, episodes: list, lr_scale: float = 1.0,
-    ) -> Tuple[int, List[Tuple[int, float]]]:
-        """Extra gradient steps from M3 episodic transitions (continual replay).
-
-        Also injects transitions into the internal FIFO buffer so later
-        mini-batch replay can resample them.
-
-        Computes per-episode current prediction error for PER priority updates.
-
-        Args:
-            episodes: List of EpisodeRecord objects.
-            lr_scale: Additional LR multiplier (default 1.0; consolidation uses 0.1).
-
-        Returns:
-            Tuple of (steps, priority_updates):
-                steps: Number of gradient steps taken.
-                priority_updates: List of ``(episode_id, current_error)`` tuples
-                    for PER priority updates.
-        """
-        if not episodes:
-            return (0, [])
-        effective_lr = self.lr * 0.5 * lr_scale
-        steps = 0
-        priority_updates: List[Tuple[int, float]] = []
-        for ep in episodes:
-            state_before = getattr(ep, "state_before", None)
-            state_after = getattr(ep, "state_after", None)
-            action = getattr(ep, "action_taken", None)
-            ep_id = getattr(ep, "episode_id", None)
-            if state_before is None or state_after is None or action is None:
-                continue
-            x = np.concatenate([
-                state_before.values.astype(np.float32),
-                np.asarray(action, dtype=np.float32).reshape(-1),
-            ])
-            target = state_after.values.astype(np.float32)
-            if len(self._replay_buffer) < self.replay_capacity:
-                self._replay_buffer.append((x.copy(), target.copy()))
-            else:
-                self._replay_buffer[self._replay_idx % self.replay_capacity] = (
-                    x.copy(),
-                    target.copy(),
-                )
-            self._replay_idx += 1
-            z1, z2, out = self._forward(x)
-            current_error = float(np.mean((out - target) ** 2))
-            if ep_id is not None:
-                priority_updates.append((int(ep_id), current_error))
-            grad = self._backward(x, z1, z2, out, target)
-            self._apply_gradient(grad, lr=effective_lr)
-            steps += 1
-        return (steps, priority_updates)
 
     def last_input_sensitivity(self, state_dim: int) -> float:
         """Return Φ = ||d_mean(out)/dx_state|| / sqrt(state_dim).
@@ -851,19 +761,6 @@ class WorldModelMLP:
         self.w3 -= self._v["gprime_w3"]
         self._v["gprime_b3"] = self._momentum * self._v["gprime_b3"] + lr * grad["gprime_b3"]
         self.b3 -= self._v["gprime_b3"]
-
-    def set_tspl_bias(self, bias: Optional[np.ndarray]) -> None:
-        """Set learned bias from TSPL (AF-002 compatibility).
-
-        Clamps bias norm to ≤1.0 to prevent corruption of MLP output
-        when the TSPL delta-rule produces extreme values.
-        """
-        if bias is not None:
-            bias_arr = bias.astype(np.float32) if isinstance(bias, np.ndarray) else np.zeros(self.state_dim, dtype=np.float32)
-            bias_norm = float(np.linalg.norm(bias_arr))
-            if bias_norm > 1.0:
-                bias_arr = bias_arr / bias_norm  # project to unit sphere
-            self._tspl_bias = bias_arr
 
     def get_prediction_accuracy(self, state, action, target) -> float:
         """Get MLP prediction accuracy (G-019 compatibility).

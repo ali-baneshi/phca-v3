@@ -1,34 +1,207 @@
 # Measurements
 
-Every quantitative statement in the current documentation comes from this
-file. Each entry names the command, the software environment, and the date.
-Results depend on the environment; do not compare numbers from different
-entries unless the environments match.
+These are observations from specific revisions, not general claims about the
+architecture. Smoke tests, deterministic regression fixtures, and comparative
+experiments answer different questions. Prediction error and goal occupancy do
+not establish that a learned predictor improves control.
 
-Unless stated otherwise, runs use `OPENBLAS_NUM_THREADS=1`, timing-independent
-resource checks (the CLI default), 200 cycles, and a goal relocated every 25
-cycles, which gives 8 attempts per seed. An attempt succeeds when the agent
-first reaches the goal within its interval.
+Unless noted otherwise, the runs below used CPython 3.12.12, NumPy 1.26.4,
+Linux x86_64, `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, timing-independent
+RBTA, 200 cycles and a new goal every 25 cycles. Seeds were 0–29, giving eight
+attempts per seed. A success is the first arrival within an attempt; unsuccessful
+complete attempts time out. Each selector used the same goal schedule per seed.
+The source was run through `PYTHONPATH`, so the package version is `0+unknown`.
 
-## M1. Selector tie policy, 30 seeds (2026-12-02)
+The JSON artifacts store configurations, environments, aggregate results and
+per-seed attempt goals, outcomes, arrival cycles, selector modes, tie counts and
+violation types. They omit nondeterministic timings. Paired intervals in those
+artifacts are seed-level bootstrap intervals with 2,000 resamples and seed
+20261202; they are conditional on this small simulated task and its controls.
 
-Environment: CPython 3.12.12, NumPy 1.26.4, Linux x86_64.
+## Package and checkout footprint
 
-Command: `python /tmp/phca-impl/tie_compare.py` (an investigation script, not
-part of the package; superseded by `phca bench` in M2).
+On 2026-12-09, the active package comprised 36 Python files and 8,094 physical
+lines, including blank lines, comments and docstrings but excluding tests:
 
-| Size | geometry | learned, `first` | learned, `random` | learned, `defer` |
-|---:|---:|---:|---:|---:|
-| 5 | 240/240 | 71/240 | 89/240 | 239/240 |
-| 10 | 240/240 | 14/240 | 19/240 | 98/240 |
+```sh
+rg --files python/phca -g '*.py' -g '!**/tests/**' -0 | xargs -0 wc -l | tail -1
+```
 
-`first` reproduces the selector before the tie-policy change. With flat
-candidate scores it returned the first candidate, MOVE_N.
+The previous 8,000-line target is therefore not met; the remaining cycle,
+resource controls and tests were not cut merely to reach a number. NumPy is
+the one mandatory runtime dependency; the development, continuous and MuJoCo
+extras are separate. With CPython 3.12.12, `scripts/gate.sh` built matching
+clean-export and contaminated-working-tree wheels with 42 entries, including
+36 Python modules, and a wheel size of 103,498 bytes. The original baseline
+recorded in `audit/current-state.md` had 11,998 package lines and a 54-entry,
+151,617-byte wheel; wheel size depends on build inputs and tool versions.
 
-Measured on the same environment, 5 seeds × 200 cycles: candidate scores were
-exactly tied in 43% of prediction-scored cycles at 5×5 and 33% at 10×10.
+The same day's checkout contained approximately 19.2 MB across tracked and
+nonignored untracked files that currently exist, of which approximately
+18.2 MB was in `attic/`. The `728c74b` baseline had 60,241,807 tracked bytes.
+The following checkout measurement excludes ignored local files, deleted
+tracked paths and `.git`; the baseline came from `git ls-tree -r -l 728c74b`.
+Counts include archived files and documentation, not only installed code:
 
-Interpretation: most of the learned selector's earlier failure came from the
-tie rule. Under `defer`, tied cycles are resolved by the geometric planner,
-so `defer` results are a mixture of prediction-scored and planner decisions.
-They do not show that the learned model improves control.
+```sh
+git ls-files -z --cached --others --exclude-standard | python -c '
+import os, sys
+paths = [os.fsdecode(p) for p in sys.stdin.buffer.read().split(b"\0") if p]
+paths = [p for p in paths if os.path.isfile(p)]
+for prefix in ("", "attic/"):
+    selected = [p for p in paths if p.startswith(prefix)]
+    print(prefix or "checkout", len(selected), sum(os.path.getsize(p) for p in selected))
+'
+```
+
+This reduction includes moving two historical traces out of the checkout,
+with their checksums and Git recovery instructions in `attic/README.md`. It
+does not reduce the size of Git history or ignored local data. A source export
+without the historical revision cannot recover those traces on its own.
+
+## M1. Baseline before the current reference cuts
+
+Source: clean export of `1e9d59022e31742587ad8e2bfee28f36fd83ed2d`;
+artifact: `audit/measurements/baseline-1e9d590.json`.
+
+| Size | Geometry | Learned, defer | Random |
+|---:|---:|---:|---:|
+| 5 | 240/240 | 239/240 | 84/240 |
+| 10 | 240/240 | 98/240 | 29/240 |
+| 20 | 231/240 | 35/240 | 3/240 |
+
+For the learned selector, `first` gave 71/240 and 14/240 at sizes 5 and 10;
+`random` tie-breaking gave 89/240 and 19/240. At size 10 with radius 2,
+geometry, learned and random gave 35, 28 and 29 successes respectively. These
+historical conditions had important confounds: the random-action stream did
+not vary with the run seed, scrambling changed both the pre-action prediction
+and candidates, motivation could change the goal drive, and partial-observation
+geometry could call the model and see hidden walls. RBTA also affected action
+selection. They are not comparable to the corrected reference runs.
+
+For example, recreate the size-10 baseline from an isolated Git export with:
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+PYTHONPATH=python python -m phca bench --sizes 10 \
+  --selectors geometry,learned,random --seeds 0-29 --cycles 200 \
+  --relocate-goal-every 25 --quiet --out full10.json
+```
+
+Use the same command with sizes 5 or 20, add `--partial-obs-radius 2`, or use
+`--selectors learned --sizes 5,10 --tie-policy first` (or `random`) for the
+other recorded conditions. The artifact records every effective option.
+
+## M2. Interim resource-policy investigation
+
+Artifact: `audit/measurements/pre-correction-v4.json`. Its source fingerprint
+was `728be0c543208f2756e6d8c7ed1c86c68b17745f9c4eb8e56774db19c1d23004`.
+From a disposable copy of the current source, first apply
+`git apply audit/measurements/measured-source.patch`, then apply
+`git apply audit/measurements/pre-correction.patch` to reconstruct that source.
+The first patch restores the docstrings present at measurement time; the
+second restores the three files changed during the resource-policy correction.
+Do not apply either patch to a working tree containing user changes.
+
+At size 10, the learned selector with learning on succeeded 94/240 times and
+reported 3,863 entropy violations; with learning off it succeeded 226/240
+times and reported two violations. The on run reported no tied-score cycles,
+and both `first` and `random` tie policies also produced 94/240 successes.
+The selector was restricted to candidate index zero after RBTA interrupts,
+so these observations cannot isolate the effect of predictor learning or tie
+policy. The correction and its tests are described in `docs/DECISIONS.md`.
+The interim partial-observation geometry condition was also contaminated by
+model scoring, so it is not an independent geometric comparison.
+
+## M3. Corrected reference comparison
+
+Artifact: `audit/measurements/final-reference-v4.json`. At measurement time,
+the 36 active package Python files, excluding tests, had source fingerprint
+`57fb30f7a6be88f01aba6f37d72ef0049b872a04654f58e00f96f88b6a5b10d1`.
+The fingerprint hashes each sorted repository-relative path, a NUL byte and
+the file contents in sequence. Three misleading docstrings were corrected
+after the runs; the current source fingerprint on 2026-12-09 is
+`f6c4c22ce5f653aff08cda5bb1c11ecd293234ee304951458a5da6c06c42e14e`.
+The checked-in `audit/measurements/measured-source.patch` restores those
+docstrings in a disposable source copy and reconstructs the measured
+fingerprint exactly. No self-referential commit hash is required.
+
+| Condition | Geometry | Learned, defer | Random |
+|---|---:|---:|---:|
+| 5×5, full observation | 240/240 | 240/240 | 87/240 |
+| 10×10, full observation | 240/240 | 240/240 | 33/240 |
+| 20×20, full observation | 231/240 | 231/240 | 3/240 |
+| 10×10, radius 2 | 210/240 | 44/240 | 33/240 |
+
+The result at 5×5 and 10×10 is saturated: every attempt succeeds for both
+geometry and learned. Equality and a `[0, 0]` interval for success difference
+do not establish equivalent policies or a benefit from the predictor. The
+learned 10×10 full-observation run reported 2,330 RBTA fallback decisions of
+6,000 cycles; at 20×20 it reported 4,442. Its remaining prediction-scored
+decisions still combine model outputs with geometry. At radius 2, the learned
+selector reported 4,827 fallback decisions, and three seeds had no successes.
+Its paired difference versus geometry was -5.5333 successes per seed, with a
+seed-bootstrap interval of [-5.9667, -5.1] for this task and seed set.
+
+The 10×10 learned control with learning off succeeded 226/240 times and
+reported two entropy violations. Scrambling candidate predictions with learning
+on gave 240/240 and 1,779 entropy violations. These controls change model and
+resource signals as well as action trajectories, so neither comparison
+isolates a causal benefit from learned predictions. The recorded full-observation
+ties were zero; `first`, `random`, and `defer` therefore have the same 240/240
+success count for this condition. Conditional mean arrival times and per-seed
+outcomes are in the artifact; averages exclude failed attempts.
+
+Run the eight conditions below from the matching source and software
+environment. They write to a new temporary directory; a full 20×20 run is
+substantially slower than the small examples.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONPATH=python
+out=$(mktemp -d)
+common=(--seeds 0-29 --cycles 200 --relocate-goal-every 25 --quiet)
+for size in 5 10 20; do
+  python -m phca bench --sizes "$size" --selectors geometry,learned,random \
+    "${common[@]}" --out "$out/full${size}.json"
+done
+python -m phca bench --sizes 10 --selectors geometry,learned,random \
+  --partial-obs-radius 2 "${common[@]}" --out "$out/partial10.json"
+python -m phca bench --sizes 10 --selectors learned --learning off \
+  "${common[@]}" --out "$out/frozen10.json"
+python -m phca bench --sizes 10 --selectors learned --model-input scrambled \
+  "${common[@]}" --out "$out/scrambled10.json"
+for policy in first random; do
+  python -m phca bench --sizes 10 --selectors learned --tie-policy "$policy" \
+    "${common[@]}" --out "$out/${policy}tie10.json"
+done
+```
+
+To check the fingerprint in a Git working tree, run:
+
+```python
+import hashlib, pathlib, subprocess
+root = pathlib.Path.cwd()
+names = subprocess.check_output([
+    "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+]).decode().split("\0")
+files = sorted(name for name in names if name.startswith("python/phca/")
+               and name.endswith(".py") and "/tests/" not in name
+               and (root / name).is_file())
+digest = hashlib.sha256()
+for name in files:
+    digest.update(name.encode() + b"\0" + (root / name).read_bytes())
+print(len(files), digest.hexdigest())
+```
+
+## Historical decision claims
+
+D-156 used the archived `attic/logs/causal_eval_10x10_l2.json`: 15 seeds,
+200 cycles and a noisy, delayed, partially observed dynamic-obstacle task.
+Its `goal_rate` measured the fraction of cycles on the goal, not the fraction
+of independent goal attempts. D-159 subsequently attributed the reported
+collapse to an RBTA bound-scaling defect and did not validate the original
+causal explanation. D-161 used the same occupancy-style outcome in a later
+30-seed comparison and was revised again. See `attic/docs/DECISIONS.md` and
+the archived harness `attic/scripts/phca_causal_eval.py`. That harness depends
+on archived components and its old results cannot be regenerated by the
+current CLI or used as evidence for its present selectors.

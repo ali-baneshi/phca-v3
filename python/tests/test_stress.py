@@ -28,7 +28,7 @@ class TestStressRun:
         summary = cycle.run(n_cycles=100)
         assert summary["total_cycles"] == 100
         assert summary["total_violations"] >= 0
-        assert summary["skill_compiled"] is not None
+        assert len(summary["actions_taken"]) == 100
 
     def test_latency_stable(self):
         """Median latency under 1000ms, p95 under 2000ms after 100 cycles."""

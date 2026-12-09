@@ -1,15 +1,4 @@
-"""
-PHCA v3.0 - Cognitive Cycle Orchestrator.
-
-Phase 3.3: 12-step cognitive cycle (finalized subset of 21-step blueprint).
-  Active steps: 0 (ASI), 1 (Memory), 2-4 (Prediction), 8-13 (MDIM/CR/ATTN before action),
-  9 (Action), 5-7 (PEU/TSPL/learn post-step), 14 (RBTA), 15 (Logging),
-  16-18 (Consolidation), 19 (Increment).
-
-Phase 4: Dynamic composition tree, full Empowerment (D6), M5 procedural memory.
-
-v3.0 Reference: Blueprint xa77.B, xa7.2.2, xa7.3.1
-"""
+"""Synchronous observation, prediction, action and learning cycle."""
 
 from __future__ import annotations
 
@@ -26,21 +15,13 @@ from phca.config import (
     GoalVector,
     ResourceBounds,
     StateVector,
-    StreamID,
     DEFAULT_MODULE_BOUNDS,
     ContinuousSpace,
-    PER_ALPHA,
-    PER_BETA_INIT,
-    PER_BETA_FINAL,
-    PER_BETA_ANNEAL_STEPS,
 )
 from phca.asi.sanitizer import ASISanitizer
-from phca.resilience import FailureDetector, RecoveryManager
-from phca.resilience.types import CycleSnapshot
 from phca.resilience.fallback_controller import FallbackController
 from phca.memory.m1_sensory import M1SensoryBuffer
 from phca.memory.m2_working import M2WorkingMemory
-from phca.memory.m3_episodic import M3EpisodicMemory
 from phca.world_model.mlp import (
     WorldModelMLP,
     estimate_mlp_memory_bytes,
@@ -51,16 +32,12 @@ from phca.world_model.mlp import (
 
 from phca.prediction.engine import PredictionEngine
 from phca.prediction.error_unit import PredictionErrorUnit
-from phca.learning.tspl import TSPL
 from phca.regulation.rbta_enforcer import EnforcerAction, RBTAEnforcer
 from phca.motivation.mdim import MDIM
-from phca.attention.attention import Attention
 from phca.regulation.pid_controller import AdaptiveParameterController
 from phca.hpm.parser import HPMValidator
-from phca.consolidation.scheduler import ConsolidationScheduler
 from phca.environments.grid_world import GridWorld
 from phca.environments.protocol import EnvironmentProtocol, validate_environment
-from phca.asi.noise_injector import NoiseInjector
 from phca.asi.adapter import GroundingAdapter
 from phca.evaluation.interventions import (
     DESYNC_STAGE_ORDER,
@@ -113,24 +90,16 @@ class CycleMetrics:
     module_timings: Dict[str, float] = field(default_factory=dict)
     # Dashboard-specific fields (populated in step() for live monitoring)
     drive_id: int = 1
-    skill_accuracy: float = 0.0
-    skill_compiled: bool = False
-    fact_count: int = 0
     episode_count: int = 0  # env episode index (increments on terminal reset)
-    m3_count: int = 0  # M3 episodic store size (was historically stuffed into episode_count)
-    task_id: int = -1
     failure_events: List[str] = field(default_factory=list)
-    recovery_active: bool = False
     emergency_active: bool = False
     emergency_entropy: float = 0.0
 
 
 class CognitiveCycle:
-    """Cognitive cycle orchestrator (12-step active subset of blueprint xa77.B).
+    """Synchronous cognitive-cycle orchestrator.
 
-    Sub-step labels 0–19: ASI(0), memory(1), prediction(2–4), PEU/TSPL/learn(5–7)
-    after action, MDIM/APC/ATTN/HPM(8–13) before action, action(9), RBTA(14),
-    logging(15), consolidation(16–18), increment(19).
+    Sanitizes observations, predicts, regulates, acts, learns, and checks bounds.
 
     Discrete GridWorld default action selection is pure geometry
     (``disable_blended_scorer=True``); continuous MPC remains prediction-scored.
@@ -144,19 +113,17 @@ class CognitiveCycle:
         gprime: WorldModelMLP,
         engine: PredictionEngine,
         peu: PredictionErrorUnit,
-        tspl: TSPL,
         rbta: RBTAEnforcer,
         mdim: MDIM,
-        attention: Attention,
         adaptive_controller: AdaptiveParameterController,
         hpm_validator: HPMValidator,
-        consolidation: ConsolidationScheduler,
         env: EnvironmentProtocol,
         state_dim: int,
         rbta_bounds: Optional[Dict[str, ResourceBounds]] = None,
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
+        seed: int = 0,
     ):
         self.sanitizer = sanitizer
         self.m1 = m1
@@ -164,19 +131,17 @@ class CognitiveCycle:
         self.gprime = gprime
         self.engine = engine
         self.peu = peu
-        self.tspl = tspl
         self.rbta = rbta
         self.mdim = mdim
-        self.attention = attention
         self.adaptive_controller = adaptive_controller
         self.hpm_validator = hpm_validator
-        self.consolidation = consolidation
         self.env = env
         self.state_dim = state_dim
 
         self.rbta_bounds = rbta_bounds or DEFAULT_MODULE_BOUNDS.copy()
 
         self.cycle_count: int = 0
+        self._run_seed = seed
         self.observers: List[CycleObserver] = list(observers or ())
         self.interventions = interventions or InterventionConfig()
         self.trace_collector = trace_collector
@@ -225,39 +190,14 @@ class CognitiveCycle:
         self._last_goal_pos: Optional[tuple] = None
         self._goal_switch_cooldown: int = 0
         self._relevant_facts: list = []
-        self._planning_grid: Optional[np.ndarray] = None
         self._task_lock: bool = False
-        self._planner_trajectory_id: int = 0
-        self._planner_path_length: int = 0
 
-        # Level-4-lite continual learning / anti-forgetting hooks
-        self._current_task_id: int = 0
-        self._forgetting_mitigation_active: bool = False
-        self._replay_boost_duration: int = 200
-        self._replay_boost_activated_cycle: int = 0
-        self._task_goal_baselines: Dict[int, float] = {}
-        self._task_eval_history: Dict[int, List[float]] = {}
-        self._last_fact_count: int = 0
-        self._fact_stagnant_cycles: int = 0
-        self._last_m3_replay_steps: int = 0
-        self._m3_replay_total: int = 0
-        self._m3_replay_budget: int = 4
-        self._m3_her_budget: int = 8
-        self._m3_her_total: int = 0
         self._env_goal_relocated: bool = False
         self._episode_index: int = 0
         self._at_goal_dwell: int = 0
-        self._per_beta: float = PER_BETA_INIT
-
-        # Cognitive resilience (distinct from Observatory session recovery)
-        self._resilience_detector = FailureDetector()
-        self._resilience_recovery = RecoveryManager()
 
         # Emergency fallback controller (high-entropy instinctive behavior)
         self._fallback_controller = FallbackController()
-
-        # Noise injector for grounding simulation (None = disabled)
-        self._noise_injector: Optional[NoiseInjector] = None
 
         # Adaptive grounding level (Blind Spot 3)
         self._grounding_adapter: GroundingAdapter = GroundingAdapter()
@@ -265,15 +205,12 @@ class CognitiveCycle:
         # RBTA enforcement carry-forward (P1-01): prior cycle action shapes next cycle.
         self._rbta_carry_action: EnforcerAction = EnforcerAction.CONTINUE
         self._rbta_skip_feedback: bool = False
-        self._rbta_skip_consolidation: bool = False
         self._rbta_action_candidate_limit: Optional[int] = None
         self._last_step_reward: float = 0.0
 
         # World-model integrity / learning effectiveness (honesty flags)
         self.gprime_modeled_dims: int = state_dim
         self.gprime_coverage_ratio: float = 1.0
-        self.tspl_world_model_coupled: bool = hasattr(gprime, "set_tspl_bias")
-        self.m3_gprime_replay_effective: bool = hasattr(gprime, "learn_m3_episodes")
         self._refresh_gprime_coverage()
 
         # Learning efficiency counters (Scenario 1)
@@ -282,25 +219,6 @@ class CognitiveCycle:
         self._zero_hit_windows: int = 0
         self._last_efficiency_log_cycle: int = 0
         self._last_hits_at_log: int = 0
-
-        # D-158: self-calibrating confidence gating — dynamic threshold
-        self._calibration_threshold: float = 0.9  # D-158: initial value; adjusted by probes
-        self._probe_buffer: list = []  # circular buffer of (state, action, next_state) triples
-        self._calibration_probe_history: list = []  # (cycle, mean_accuracy, mean_conf, threshold) for observability
-
-        # Round 7 (NEW-10): agreement-based gating buffer
-        self._agreement_buffer: list = []  # 1.0 if blended-scorer agreed with geometry, 0.0 otherwise
-        self._last_agreement_rate: float = 1.0
-        self._geo_action_cache: Optional[int] = None  # cached geo_action for probe recording
-
-        # Explicit opt-in confidence-gated selector state.  The default path
-        # never reads these fields and remains pure geometry for discrete grids.
-        self._confidence_gated_fallback_active: bool = False
-        self._confidence_gated_outcomes: Dict[str, list] = {
-            "prediction": [],
-            "geometry": [],
-        }
-        self._confidence_gated_last_rates: Dict[str, float] = {}
 
         # D-165: one-shot warning that energy/memory/entropy bounds are estimated
         self._warned_estimated_bounds: bool = False
@@ -316,7 +234,7 @@ class CognitiveCycle:
             return {
                 "total_cycles": 0, "avg_latency_ms": 0.0,
                 "total_violations": 0, "avg_prediction_error": 0.0,
-                "goals_reached": 0, "skill_compiled": self.tspl.skill_compiled,
+                "goals_reached": 0,
             }
 
         errors = [m.prediction_error for m in self.metrics_history]
@@ -334,8 +252,6 @@ class CognitiveCycle:
             "late_errors": [m.prediction_error for m in self.metrics_history[-10:]],
             "goals_reached": sum(m.goal_reached for m in self.metrics_history),
             "actions_taken": [m.action_name for m in self.metrics_history],
-            "skill_compiled": self.tspl.skill_compiled,
-            "skill_accuracy": self.tspl.skill_accuracy,
         }
 
     def step(self) -> CycleMetrics:
@@ -346,7 +262,6 @@ class CognitiveCycle:
         try:
             # Per-cycle RBTA enforcement flags (reset; carry-forward applied below).
             self._rbta_skip_feedback = False
-            self._rbta_skip_consolidation = False
             self._rbta_action_candidate_limit = None
             if self._rbta_carry_action == EnforcerAction.TERMINATE:
                 self._rbta_skip_feedback = True
@@ -355,12 +270,6 @@ class CognitiveCycle:
 
             # Phase A: Perception + Prediction + Regulation
             hpm_spec = self._run_perception_cycle(metrics)
-
-            # Surface M3 DB fallback for gates / Observatory
-            m3 = getattr(self.consolidation, "m3", None)
-            if m3 is not None and getattr(m3, "fell_back_to_memory", False):
-                if "m3_fallback_memory" not in metrics.failure_events:
-                    metrics.failure_events.append("m3_fallback_memory")
 
             # Phase B: Action selection + environment step
             t_action = time.perf_counter()
@@ -406,7 +315,7 @@ class CognitiveCycle:
             self._last_step_reward = float(step_reward)
             metrics.module_timings["env_step"] = (time.perf_counter() - t_env) * 1000
 
-            # Phase C: Learning (PEU + TSPL + G'.learn + M3 + action tracking)
+            # Phase C: Learning and action tracking
             self._run_learning_phase(metrics, action, obs, info,
                                      action_vec_step if self._is_continuous else None)
 
@@ -452,81 +361,17 @@ class CognitiveCycle:
             self.last_violations = violations
             metrics.module_timings["rbta"] = (time.perf_counter() - t6) * 1000
             self._rbta_carry_action = enforcer_action
-            if enforcer_action in (EnforcerAction.INTERRUPT, EnforcerAction.TERMINATE):
-                self._rbta_skip_consolidation = True
-
-            # Cognitive resilience: detect failures and apply recovery protocols
-            snapshot = self._build_resilience_snapshot(metrics)
-            events = self._resilience_detector.detect(snapshot)
-            if events:
-                self._resilience_recovery.apply(self, events)
-                for e in events:
-                    self._fallback_controller.notify_failure(
-                        e.mode_id, e.severity, self.cycle_count,
-                    )
-            prior_events = list(metrics.failure_events)
-            metrics.failure_events = prior_events + [e.mode_id for e in events]
-            metrics.recovery_active = self._resilience_recovery.any_active()
             metrics.emergency_active = self._fallback_controller.active()
             metrics.emergency_entropy = self._fallback_controller.smoothed_entropy
 
-            # Steps 16-18: Consolidation (periodic E→S transfer)
-            if self._rbta_skip_consolidation or not self.interventions.enable_consolidation:
-                consol_report = type("_Skip", (), {
-                    "success": False,
-                    "episodes_processed": 0,
-                    "facts_generated": 0,
-                    "duration_ms": 0.0,
-                })()
-                metrics.module_timings["consolidation"] = 0.0
-            else:
-                t_consol = time.perf_counter()
-                consol_report = self.consolidation.step(
-                    self.cycle_count,
-                    gprime=self.gprime if self.interventions.enable_gprime_learn else None,
-                )
-                metrics.module_timings["consolidation"] = (
-                    time.perf_counter() - t_consol
-                ) * 1000
-            if consol_report.success and consol_report.episodes_processed > 0:
-                # Log consolidated fact types for transparency
-                recent_facts = self.consolidation.get_semantic_facts(
-                    min_confidence=0.3, max_results=10,
-                )
-                fact_types = {}
-                for f in recent_facts:
-                    fact_types[f.fact_type] = fact_types.get(f.fact_type, 0) + 1
-                _log(logger, "info", "cycle.consolidation",
-                     episodes=consol_report.episodes_processed,
-                     facts=consol_report.facts_generated,
-                     fact_types=fact_types,
-                     total_facts=self.consolidation.get_stats()["total_facts_stored"],
-                     ms=f"{consol_report.duration_ms:.1f}")
-            self.runtime_log["CONSOL"] = metrics.module_timings.get("consolidation", 0.0) / 1000.0
-            consol_energy = max(0.1, min(10.0, self.runtime_log["CONSOL"] * 50.0))
-            self.energy_log["CONSOL"] = consol_energy
-
             # Step 15: publish only a completed-cycle snapshot. RBTA has already
             # consumed its pre-enforcement runtime above; UI/report latency and
-            # resource logs must include consolidation and the final bookkeeping.
+            # resource logs include final bookkeeping.
             metrics.latency_ms = (time.perf_counter() - t_start) * 1000
             self._collect_runtime_log(metrics)
             self.runtime_log["CYCLE"] = metrics.latency_ms / 1000.0
-            consol_stats = self.consolidation.get_stats()
             metrics.drive_id = self.current_goal.drive_id if self.current_goal else 1
-            metrics.skill_accuracy = self.tspl.skill_accuracy
-            metrics.skill_compiled = self.tspl.skill_compiled
-            metrics.fact_count = consol_stats.get("total_facts_stored", 0)
-            metrics.m3_count = (
-                self.consolidation.m3.count() if hasattr(self, "consolidation") else 0
-            )
             metrics.episode_count = int(self._episode_index)
-            metrics.task_id = self._current_task_id
-            if metrics.fact_count == self._last_fact_count:
-                self._fact_stagnant_cycles += 1
-            else:
-                self._fact_stagnant_cycles = 0
-            self._last_fact_count = metrics.fact_count
             self.metrics_history.append(metrics)
             for observer in self.observers:
                 observer.on_cycle(self, metrics)
@@ -543,10 +388,7 @@ class CognitiveCycle:
                     latency_ms=metrics.latency_ms,
                     goal_reached=metrics.goal_reached,
                     module_timings=dict(metrics.module_timings),
-                    attention_weights=(
-                        self._attention_weights.tolist()
-                        if self.interventions.enable_attention else None
-                    ),
+                    attention_weights=None,
                     env_goal_relocated=self._env_goal_relocated,
                     action_rationale=self.last_action_rationale,
                     candidate_scores=self.last_candidate_scores,
@@ -557,19 +399,6 @@ class CognitiveCycle:
 
             # Step 19: Increment cycle counter + anneal PER beta
             self.cycle_count += 1
-            self._anneal_per_beta()
-
-            # D-158: self-calibrating confidence gating probe
-            if (
-                self.interventions.adaptive_confidence_gating
-                and self.interventions.calibration_probe_interval > 0
-                and self.cycle_count > 0
-                and self.cycle_count % self.interventions.calibration_probe_interval == 0
-            ):
-                self._run_calibration_probe()
-
-            # Step 20: (removed) Sleep-cycle check — A-008 fix. Consolidation
-            # handled by Steps 16-18 every consolidation_interval=10 cycles.
 
         except Exception as e:
             _log(logger, "error", "cycle.step.error", cycle=self.cycle_count, error=str(e))
@@ -583,11 +412,9 @@ class CognitiveCycle:
 
         Returns the ``hpm_spec`` dict for downstream RBTA enforcement.
         """
-        # Step 0: ASI sanitization (with optional noise injection for grounding sim)
+        # Step 0: ASI sanitization
         t0 = time.perf_counter()
         raw_obs = self.env.get_observation()
-        if self._noise_injector is not None:
-            raw_obs = self._noise_injector.inject(raw_obs, self.cycle_count)
         clean_state, status = self.sanitizer.sanitize(raw_obs)
         metrics.module_timings["sanitize"] = (time.perf_counter() - t0) * 1000
 
@@ -683,10 +510,8 @@ class CognitiveCycle:
                 )
                 self._attention_weights = np.ones(self.state_dim, dtype=np.float32)
                 self._relevant_facts = []
-                self._planning_grid = None
                 metrics.module_timings["mdim"] = 0.0
                 metrics.module_timings["cr"] = 0.0
-                metrics.module_timings["attn"] = 0.0
                 hpm_spec = {"type": "SEQUENCE", "id": "minimal_cycle", "children": ["ACTION"]}
                 metrics.module_timings["hpm"] = 0.0
                 return
@@ -696,24 +521,9 @@ class CognitiveCycle:
             self.last_error_volatility = error_volatility
             empowerment = self._estimate_empowerment()
 
-            if self.current_state is not None and self.interventions.enable_consolidation:
-                self._relevant_facts = self.consolidation.get_relevant_facts(
-                    self.current_state, n=5, min_confidence=0.3,
-                )
-            else:
-                self._relevant_facts = []
-            fact_confidence_mean = float(
-                np.mean([f.confidence for f in self._relevant_facts])
-            ) if self._relevant_facts else 0.0
-            fact_count = len(self._relevant_facts)
-
-            if (
-                self.interventions.enable_consolidation
-                and not self.interventions.disable_planning_grid
-            ):
-                self._planning_grid = self._build_planning_wall_grid()
-            else:
-                self._planning_grid = None
+            self._relevant_facts = []
+            fact_confidence_mean = 0.0
+            fact_count = 0
 
             env_goal_pos = self.env.get_goal_position()
             goal_switch_boost = False
@@ -748,7 +558,6 @@ class CognitiveCycle:
                 mdim_context = {
                     "prediction_error": metrics.prediction_error,
                     "error_volatility": error_volatility,
-                    "skill_accuracy": self.tspl.skill_accuracy,
                     "model_entropy": model_entropy,
                     "energy_cost": energy_cost,
                     "empowerment": empowerment,
@@ -768,40 +577,9 @@ class CognitiveCycle:
 
             t_cr = time.perf_counter()
             if self.interventions.enable_apc:
-                T, eta, alpha = self.adaptive_controller.regulate(error_volatility)
+                T, _, _ = self.adaptive_controller.regulate(error_volatility)
                 self.mdim.temperature = T
-                if not (self._resilience_recovery.any_active() and "B1" in self._resilience_recovery.active_modes()):
-                    self.tspl.configs[StreamID.P_STREAM].eta = eta
-                self.attention.gumbel_temperature = alpha * 0.5
             metrics.module_timings["cr"] = (time.perf_counter() - t_cr) * 1000
-
-            t_attn = time.perf_counter()
-            if self.interventions.enable_attention:
-                attention_chunks = self.attention.select(
-                    self.m2.chunks, self.current_goal,
-                    prediction=self.last_prediction,
-                )
-                for chunk in attention_chunks:
-                    self.attention.update_precision(
-                        chunk.chunk_id, self._last_prediction_error,
-                    )
-                if attention_chunks:
-                    weights = np.array([c.salience for c in attention_chunks])
-                    w_sum = weights.sum()
-                    if w_sum > 1e-8:
-                        weights = weights / w_sum
-                    else:
-                        weights = np.ones_like(weights) / max(len(weights), 1)
-                    if len(weights) >= self.state_dim:
-                        self._attention_weights = weights[:self.state_dim]
-                    else:
-                        reps = int(np.ceil(self.state_dim / max(len(weights), 1)))
-                        self._attention_weights = np.tile(weights, reps)[:self.state_dim]
-                else:
-                    self._attention_weights = np.ones(self.state_dim, dtype=np.float32)
-            else:
-                self._attention_weights = np.ones(self.state_dim, dtype=np.float32)
-            metrics.module_timings["attn"] = (time.perf_counter() - t_attn) * 1000
 
             t_hpm = time.perf_counter()
             hpm_spec = self._build_hpm_spec()
@@ -825,10 +603,8 @@ class CognitiveCycle:
         preflight_action = self._rbta_preflight_check(metrics, hpm_spec)
         if preflight_action == EnforcerAction.TERMINATE:
             self._rbta_skip_feedback = True
-            self._rbta_skip_consolidation = True
         elif preflight_action == EnforcerAction.INTERRUPT:
             self._rbta_action_candidate_limit = 1
-            self._rbta_skip_consolidation = True
 
         return hpm_spec
 
@@ -841,13 +617,10 @@ class CognitiveCycle:
         action_vec_step: np.ndarray | None,
         *,
         state_before: StateVector | None = None,
-        prediction_before: StateVector | None = None,
-        attention_weights: np.ndarray | None = None,
         action_rationale: dict | None = None,
-        goal_drive_id: int | None = None,
         skip_feedback: bool | None = None,
     ) -> None:
-        """Steps 5-7: PEU + TSPL + G'.learn + M3 episode storage + action tracking.
+        """Compute prediction error, update the predictor, and track the action.
 
         Called after ``env.step()`` returns.  ``action_vec_step`` is the
         raw action vector for continuous spaces (``None`` for discrete).
@@ -870,30 +643,11 @@ class CognitiveCycle:
         learning_state = (
             state_before if state_before is not None else self.current_state
         )
-        learning_prediction = (
-            prediction_before
-            if prediction_before is not None
-            else self.last_prediction
-        )
-        learning_attention = (
-            attention_weights.copy()
-            if attention_weights is not None
-            else self._attention_weights.copy()
-        )
-        learning_rationale = (
-            copy.deepcopy(action_rationale)
-            if action_rationale is not None
-            else self.last_action_rationale
-        )
         effective_skip_feedback = (
             self._rbta_skip_feedback if skip_feedback is None else skip_feedback
         )
         if action_rationale is not None:
             self.last_action_rationale = copy.deepcopy(action_rationale)
-
-        self._record_confidence_gated_outcome(
-            bool(metrics.goal_reached), learning_rationale,
-        )
 
         if learning_state is None:
             return
@@ -920,15 +674,6 @@ class CognitiveCycle:
                 float(metrics.prediction_confidence or 0.0),
                 float(metrics.prediction_quality),
             ))
-            self._store_m3_episode(
-                metrics,
-                action_vec,
-                next_state,
-                planner_mode="rbta_safe_mode",
-                state_before=learning_state,
-                action_rationale=learning_rationale,
-                goal_drive_id=goal_drive_id,
-            )
             self._last_prediction_error = metrics.prediction_error
             return
 
@@ -954,287 +699,22 @@ class CognitiveCycle:
         ))
         metrics.module_timings["peu"] = (time.perf_counter() - t3) * 1000
 
-        # Step 7: TSPL P-Stream update
-        mlp_accuracy = None
-        if isinstance(self.gprime, WorldModelMLP):
-            mlp_accuracy = self.gprime.get_prediction_accuracy(
-                learning_state.values, action_vec, next_state.values
-            )
-            # D-158/D-167: collect probe data from ALL cycles regardless of
-            # action selector mode (was previously filtered to geometry-only,
-            # which created a sampling bias when the blended scorer was enabled).
-            # Also record agreement rate for Round 7 agreement-gating analysis.
-            geo_agreement = None
-            if self._geo_action_cache is not None:
-                geo_agreement = 1.0 if (
-                    learning_rationale.get("chosen_idx") == self._geo_action_cache
-                ) else 0.0
-            self._probe_buffer.append({
-                "state": learning_state.values.copy(),
-                "action": action_vec.copy(),
-                "next_state": next_state.values.copy(),
-                "mse_accuracy": mlp_accuracy,
-                "mc_confidence": float(corrected_conf),
-                "selector": learning_rationale.get("selector_mode", ""),
-                "geo_agreement": geo_agreement,
-            })
-            max_samples = max(self.interventions.calibration_probe_samples, 16)
-            if len(self._probe_buffer) > max_samples:
-                self._probe_buffer.pop(0)
-        t4 = time.perf_counter()
-        if self.interventions.enable_tspl and self.tspl_world_model_coupled:
-            theta_new, _ = self.tspl.update(
-                StreamID.P_STREAM,
-                metrics.prediction_error,
-                learning_state,
-                learning_prediction,
-                gradient=None,
-                accuracy_override=mlp_accuracy,
-            )
-            bias = theta_new.get("gprime")
-            if bias is not None and hasattr(self.gprime, "set_tspl_bias"):
-                self.gprime.set_tspl_bias(bias)
-        elif self.interventions.enable_tspl and not self.tspl_world_model_coupled:
-            # Discrete/graph G' cannot consume TSPL bias — skip theater update.
-            metrics.module_timings.setdefault("tspl_skipped_uncoupled", 0.0)
-        metrics.module_timings["tspl"] = (time.perf_counter() - t4) * 1000
-        # Honesty flags for Observatory / diagnostics
-        self.last_action_rationale.setdefault(
-            "tspl_world_model_coupled", self.tspl_world_model_coupled,
-        )
-        self.last_action_rationale.setdefault(
-            "m3_gprime_replay_effective", self.m3_gprime_replay_effective,
-        )
-        self.last_action_rationale.setdefault(
-            "gprime_coverage_ratio", self.gprime_coverage_ratio,
-        )
-
-        # LEARN: update G' with observed transition, weighted by attention
+        # LEARN: update G' with observed transition
         t_glearn = time.perf_counter()
         if self.interventions.enable_gprime_learn:
-            if isinstance(self.gprime, WorldModelMLP):
-                boost_still_valid = (
-                    self.cycle_count - self._replay_boost_activated_cycle
-                ) < self._replay_boost_duration
-                self.gprime.replay_boost = (
-                    self._forgetting_mitigation_active and boost_still_valid
-                )
-            if self._should_skip_gprime_learn(metrics):
-                self._last_m3_replay_steps = 0
-            else:
-                attn_weighted_error = metrics.prediction_error * float(np.mean(learning_attention))
-                self.gprime._attention_weights = learning_attention.copy()
+            if not self._should_skip_gprime_learn(metrics):
                 self.gprime.learn(
                     learning_state, action_vec, next_state,
-                    error=attn_weighted_error,
+                    error=metrics.prediction_error,
                 )
                 self._update_phi_from_gradient()
-                self._last_m3_replay_steps = (
-                    self._replay_m3_prior_tasks()
-                    + self._replay_m3_planner_successes()
-                )
-                self._m3_replay_total += self._last_m3_replay_steps
         metrics.module_timings["gprime_learn"] = (time.perf_counter() - t_glearn) * 1000
 
-        self._store_m3_episode(
-            metrics,
-            action_vec,
-            next_state,
-            state_before=learning_state,
-            action_rationale=learning_rationale,
-            goal_drive_id=goal_drive_id,
-        )
         self._last_prediction_error = metrics.prediction_error
-
-    def _store_m3_episode(
-        self,
-        metrics: CycleMetrics,
-        action_vec: np.ndarray,
-        next_state: StateVector,
-        *,
-        planner_mode: Optional[str] = None,
-        state_before: StateVector | None = None,
-        action_rationale: dict | None = None,
-        goal_drive_id: int | None = None,
-    ) -> None:
-        """Store transition plus planner trajectory metadata for offline replay."""
-        if not self.interventions.enable_m3_write:
-            return
-        episode_state = state_before if state_before is not None else self.current_state
-        if episode_state is None:
-            return
-        if action_vec is None:
-            return
-        rationale = (
-            action_rationale
-            if action_rationale is not None
-            else self.last_action_rationale or {}
-        )
-        mode = planner_mode or str(
-            rationale.get("selector_mode")
-            or rationale.get("decision_reason")
-            or rationale.get("mechanism")
-            or ""
-        )
-        goal_pos = self.env.get_goal_position() if hasattr(self.env, "get_goal_position") else None
-        if goal_pos is not None:
-            goal_pos = (int(goal_pos[0]), int(goal_pos[1]))
-        m3_drive_id = (
-            goal_drive_id
-            if goal_drive_id is not None
-            else self.current_goal.drive_id if self.current_goal else None
-        )
-        self._planner_path_length += 1
-        self.consolidation.m3.store_episode(
-            state_before=episode_state,
-            action_taken=action_vec,
-            state_after=next_state,
-            prediction_error=metrics.prediction_error,
-            confidence=metrics.prediction_confidence,
-            drive_id=m3_drive_id,
-            task_id=self._current_task_id,
-            timestamp=self.cycle_count,
-            trajectory_id=self._planner_trajectory_id,
-            planner_mode=mode,
-            trajectory_success=metrics.goal_reached,
-            goal_pos=goal_pos,
-            path_length=self._planner_path_length,
-        )
-        if metrics.goal_reached:
-            self._planner_trajectory_id += 1
-            self._planner_path_length = 0
-
-    # ── Continual-learning task hooks ────────────────────────────────────
-
-    def on_task_boundary(self, task_id: int) -> None:
-        """Called by Level-4 runner on task switch — enable anti-forgetting hooks."""
-        self._current_task_id = task_id
-        self.tspl.protect_parameters(lambda_boost=0.05)
-        self._forgetting_mitigation_active = True
-        self._replay_boost_activated_cycle = self.cycle_count
-        self._last_goal_pos = None
-        if hasattr(self.gprime, "reset"):
-            self.gprime.reset()
-
-    def set_m3_replay_budget(self, budget: int) -> None:
-        """Cap M3 episodic replay steps injected into G′ per learn cycle."""
-        self._m3_replay_budget = max(0, int(budget))
-
-    def on_forgetting_detected(self) -> None:
-        """B4 recovery: replay boost + halve P-Stream learning rate."""
-        self._forgetting_mitigation_active = True
-        self._replay_boost_activated_cycle = self.cycle_count
-        if isinstance(self.gprime, WorldModelMLP):
-            self.gprime.replay_boost = True
-        cfg = self.tspl.configs[StreamID.P_STREAM]
-        cfg.alpha = max(0.01, cfg.alpha * 0.5)
-
-    def record_task_baseline(self, task_id: int, goal_rate: float) -> None:
-        """Store end-of-task accuracy baseline for B4 / forgetting metrics."""
-        self._task_goal_baselines[task_id] = goal_rate
-
-    def record_task_eval(self, task_id: int, goal_reached: bool) -> None:
-        """Append eval-cycle goal outcome for per-task tracking."""
-        history = self._task_eval_history.setdefault(task_id, [])
-        history.append(float(goal_reached))
-        if len(history) > 100:
-            history[:] = history[-100:]
-
-    def _replay_m3_prior_tasks(self) -> int:
-        """Sample prior-task M3 episodes into G′ when forgetting mitigation is active.
-
-        Uses PER (prioritized experience replay) sampling when the M3 instance
-        supports it.  Falls back to stratified random sampling for backward
-        compatibility.
-
-        Note on throttling: this method is called from the G′ learning block
-        (``_run_learning_phase``) which may be throttled to every other cycle
-        via ``_should_skip_gprime_learn`` / ``STEADY_STATE_GPRIME_SKIP_MOD=2``.
-        During the first 100 cycles after a task switch (``_forgetting_mitigation_active``)
-        the throttle is bypassed and this runs every cycle.
-
-        Returns:
-            Number of gradient steps taken.
-        """
-        if not self._forgetting_mitigation_active:
-            return 0
-        if not isinstance(self.gprime, WorldModelMLP):
-            return 0
-        prior_id = self._current_task_id
-        if prior_id <= 0:
-            _log(logger, "debug", "cycle.m3_replay.skipped_no_prior_task",
-                 prior_id=prior_id, cycle=self.cycle_count)
-            return 0
-        if not self.interventions.enable_m3_write:
-            _log(logger, "debug", "cycle.m3_replay.skipped_write_disabled",
-                 cycle=self.cycle_count)
-            return 0
-        if not self.m3_gprime_replay_effective:
-            _log(logger, "debug", "cycle.m3_replay.skipped_gprime_uncoupled",
-                 cycle=self.cycle_count, gprime_type=type(self.gprime).__name__)
-            return 0
-        m3 = self.consolidation.m3
-        boost_mult = 2 if getattr(self.gprime, "replay_boost", False) else 1
-        n_budget = self._m3_replay_budget * boost_mult
-
-        if hasattr(m3, "sample_episodes_per"):
-            # D-168: task_id=None samples ALL tasks (current + prior).  PER prioritises
-            # high-error transitions, so prior-task episodes (which the model has likely
-            # forgotten → higher error) naturally dominate.  The fallback path below
-            # excludes current-task episodes by design — the two paths are intentionally
-            # asymmetric: PER relies on priority to suppress current-task dilution,
-            # while stratified sampling needs explicit filtering.
-            episodes = m3.sample_episodes_per(
-                n_budget, task_id=None,
-                alpha=PER_ALPHA, beta=self._per_beta,
-            )
-        else:
-            _log(logger, "debug", "cycle.m3_replay.fallback_stratified")
-            episodes = m3.sample_prior_task_episodes(n_budget, self._current_task_id)
-
-        if not episodes:
-            return 0
-        steps, priority_updates = self.gprime.learn_m3_episodes(episodes)
-        if priority_updates and hasattr(m3, "batch_update_priorities"):
-            m3.batch_update_priorities(priority_updates)
-        elif priority_updates:
-            _log(logger, "debug", "cycle.m3_replay.no_batch_update",
-                 has_m3=hasattr(m3, "batch_update_priorities"))
-        return steps
-
-    def _replay_m3_planner_successes(self) -> int:
-        """HER-style replay from successful planner/fallback trajectories."""
-        if not self.interventions.enable_m3_write:
-            return 0
-        if self._m3_her_budget <= 0:
-            return 0
-        if not hasattr(self.gprime, "learn_m3_episodes"):
-            return 0
-        m3 = self.consolidation.m3
-        if not hasattr(m3, "sample_successful_trajectory_episodes"):
-            return 0
-        episodes = m3.sample_successful_trajectory_episodes(self._m3_her_budget)
-        if not episodes:
-            return 0
-        steps, priority_updates = self.gprime.learn_m3_episodes(episodes, lr_scale=0.5)
-        if priority_updates and hasattr(m3, "batch_update_priorities"):
-            m3.batch_update_priorities(priority_updates)
-        self._m3_her_total += int(steps)
-        return int(steps)
-
-    def _current_task_goal_rate(self) -> Optional[float]:
-        tid = self._current_task_id
-        hist = self._task_eval_history.get(tid, [])
-        if not hist:
-            return None
-        window = hist[-20:]
-        return float(np.mean(window))
 
     def _should_skip_gprime_learn(self, metrics: CycleMetrics) -> bool:
         """Throttle replay-only G' learning once the model is in steady state."""
         if not isinstance(self.gprime, WorldModelMLP):
-            return False
-        if self._forgetting_mitigation_active:
             return False
         if self.cycle_count < 64:
             return False
@@ -1245,63 +725,6 @@ class CognitiveCycle:
         if len(getattr(self.gprime, "_replay_buffer", [])) < self.gprime.batch_size:
             return False
         return (self.cycle_count % STEADY_STATE_GPRIME_SKIP_MOD) != 0
-
-    def _build_resilience_snapshot(
-        self,
-        metrics: Optional[CycleMetrics] = None,
-    ) -> CycleSnapshot:
-        """Build detector input from current cycle signals."""
-        m = metrics or (self.metrics_history[-1] if self.metrics_history else CycleMetrics())
-        recent = self.metrics_history[-20:]
-        rbta_hist = [h.rbta_action for h in self.metrics_history[-5:]]
-        actions = [h.action_taken for h in recent if h.action_taken >= 0]
-        errors = [h.prediction_error for h in recent]
-        confs = [h.prediction_confidence for h in recent]
-        m3_count = int(getattr(m, "m3_count", 0) or 0)
-        if m3_count <= 0 and hasattr(self, "consolidation"):
-            try:
-                m3_count = int(self.consolidation.m3.count())
-            except Exception:
-                m3_count = 0
-        m3_cap = getattr(self.consolidation.m3, "_max_episodes", 10_000)
-        deficits = {}
-        if hasattr(self.mdim, "drives"):
-            deficits = {
-                name: float(d.deficit)
-                for name, d in self.mdim.drives.items()
-            }
-        fact_delta = 0
-        if len(self.metrics_history) >= 2:
-            fact_delta = m.fact_count - self.metrics_history[-2].fact_count
-        selector_mode = str(
-            (getattr(self, "last_action_rationale", {}) or {}).get("selector_mode") or ""
-        )
-        return CycleSnapshot(
-            cycle_id=self.cycle_count,
-            prediction_error=m.prediction_error,
-            prediction_confidence=m.prediction_confidence,
-            wm_entropy_proxy=float(
-                np.mean(list(self.belief_entropies.values()))
-                if self.belief_entropies else 0.5
-            ),
-            mdim_deficits=deficits,
-            rbta_action_history=rbta_hist,
-            m3_fill_ratio=m3_count / max(m3_cap, 1),
-            m4_fact_count=m.fact_count,
-            m4_fact_count_delta=fact_delta,
-            module_timings=dict(m.module_timings),
-            unique_actions_recent=len(set(actions)) if actions else 0,
-            per_task_goal_rate=self._current_task_goal_rate(),
-            per_task_baseline_goal_rate=self._task_goal_baselines.get(self._current_task_id),
-            recent_prediction_errors=errors,
-            recent_actions=actions,
-            recent_confidences=confs,
-            fact_count_stagnant_cycles=self._fact_stagnant_cycles,
-            extra={
-                "goal_reached": bool(getattr(m, "goal_reached", False)),
-                "selector_mode": selector_mode,
-            },
-        )
 
     def _facts_ids(self) -> list:
         return [f.fact_id for f in self._relevant_facts]
@@ -1318,6 +741,8 @@ class CognitiveCycle:
     def _mechanism_for_reason(self, decision_reason: str) -> str:
         return {
             "rbta_safe": "rbta_safe",
+            "rbta_limited": "rbta_limited",
+            "geometry_frontier": "greedy_fallback",
             "asi_stale_safe": "asi_stale_safe",
             "explore": "explore",
             "continuous_explore": "explore",
@@ -1372,91 +797,6 @@ class CognitiveCycle:
         r["mechanism"] = self._mechanism_for_reason(decision_reason)
         r["chosen_label"] = self._chosen_label_from_rationale(r)
         return r
-
-    def _record_confidence_gated_outcome(
-        self,
-        goal_reached: bool,
-        rationale: Optional[dict],
-    ) -> None:
-        """Record realized outcomes for the explicit confidence-gated mode."""
-        if not self.interventions.confidence_gated_selector or not rationale:
-            return
-        mode = str(rationale.get("selector_mode") or "")
-        if mode == "confidence_gated_prediction":
-            bucket = "prediction"
-        elif mode in {
-            "confidence_gated_warmup",
-            "confidence_gated_geometry",
-            "confidence_gated_fallback",
-        }:
-            bucket = "geometry"
-        else:
-            return
-        values = self._confidence_gated_outcomes[bucket]
-        values.append(bool(goal_reached))
-        window = max(1, int(self.interventions.confidence_gated_window))
-        del values[:-window]
-        self._update_confidence_gated_fallback()
-
-    def _update_confidence_gated_fallback(self) -> None:
-        """Activate sticky geometry fallback when prediction underperforms."""
-        if not self.interventions.confidence_gated_selector:
-            return
-        minimum = max(1, int(self.interventions.confidence_gated_min_samples))
-        prediction = self._confidence_gated_outcomes["prediction"]
-        geometry = self._confidence_gated_outcomes["geometry"]
-        if len(prediction) < minimum or len(geometry) < minimum:
-            return
-        prediction_rate = float(np.mean(prediction))
-        geometry_rate = float(np.mean(geometry))
-        self._confidence_gated_last_rates = {
-            "prediction": prediction_rate,
-            "geometry": geometry_rate,
-        }
-        if prediction_rate < geometry_rate and not self._confidence_gated_fallback_active:
-            self._confidence_gated_fallback_active = True
-            _log(
-                logger,
-                "warning",
-                "action_selection.confidence_gated_fallback",
-                prediction_success_rate=prediction_rate,
-                geometry_success_rate=geometry_rate,
-                window=max(len(prediction), len(geometry)),
-            )
-
-    def _confidence_gated_geometry_action(
-        self,
-        geo_action: int,
-        goal_id: int,
-        eps: float,
-        *,
-        mode: str,
-        reason: str,
-        confidence: Optional[float] = None,
-    ) -> int:
-        """Return geometry with explicit confidence-gated rationale."""
-        scores = self._geometry_candidate_scores()
-        rationale = {
-            "explored": False,
-            "eps": float(eps),
-            "goal_id": int(goal_id),
-            "continuous": False,
-            "best_score": float(scores[int(geo_action)]) if scores else None,
-            "k_candidates": int(self.env.action_space_size),
-            "chosen_idx": int(geo_action),
-            "task_lock": bool(self._task_lock),
-            "selector_mode": mode,
-            "confidence_gated": True,
-            "confidence_threshold": float(self.interventions.confidence_gated_threshold),
-            "confidence": confidence,
-            "rolling_success_rates": dict(self._confidence_gated_last_rates),
-            "relevant_fact_ids": [f.fact_id for f in self._relevant_facts],
-        }
-        self.last_action_rationale = self._finalize_action_rationale(
-            rationale, decision_reason=reason,
-        )
-        self.last_candidate_scores = scores
-        return int(geo_action)
 
     def _neutral_action(self):
         """Safe-mode action: discrete stay index, or continuous zero vector.
@@ -1516,6 +856,12 @@ class CognitiveCycle:
         """
         return np.random.RandomState(seed)
 
+    def _decision_rng(self, stream: int, candidate: int = 0) -> np.random.RandomState:
+        seed = np.random.SeedSequence(
+            [self._run_seed, stream, self.cycle_count, candidate]
+        ).generate_state(1)[0]
+        return np.random.RandomState(seed)
+
     def _select_action(self):
         """Select action using goal-directed planning with MDIM goal awareness.
 
@@ -1571,7 +917,7 @@ class CognitiveCycle:
             return self.env.stay_action
 
         if self.interventions.random_selector:
-            rng = self._cycle_rng(int(self.cycle_count) * 977 + 13)
+            rng = self._decision_rng(1)
             pick = int(rng.randint(0, self.env.action_space_size))
             self.last_action_rationale = self._finalize_action_rationale({
                 "explored": True, "eps": 1.0,
@@ -1590,55 +936,55 @@ class CognitiveCycle:
         goal_id = goal.drive_id if goal else 1
         target = goal.target_state if goal else None
 
-        confidence_gated = bool(self.interventions.confidence_gated_selector)
-        confidence_gated_prediction_ready = False
-
-        # Opt-in confidence gating must precede legacy exploration/energy branches
-        # so its warm-up and threshold contract cannot be bypassed.
         geo_action: Optional[int] = None
         if hasattr(self.env, "agent_pos") and self.env.get_goal_position() is not None:
             geo_action, _, _ = self._select_greedy_grid_action()
-        self._geo_action_cache = geo_action  # cache for probe recording
 
-        if confidence_gated and geo_action is not None:
-            if self._confidence_gated_fallback_active:
-                return self._confidence_gated_geometry_action(
-                    geo_action,
-                    int(goal_id),
-                    eps=0.0,
-                    mode="confidence_gated_fallback",
-                    reason="confidence_gated_fallback",
-                )
-            if self.cycle_count < max(0, int(self.interventions.confidence_gated_warmup_cycles)):
-                return self._confidence_gated_geometry_action(
-                    geo_action,
-                    int(goal_id),
-                    eps=0.0,
-                    mode="confidence_gated_warmup",
-                    reason="confidence_gated_warmup",
-                )
-            confidence_action = np.zeros(self.env.action_space_size, dtype=np.float32)
-            confidence_action[int(geo_action)] = 1.0
-            gate_confidence = self.engine.predict_confidence(
-                self.current_state, confidence_action,
-            )
-            if gate_confidence < float(self.interventions.confidence_gated_threshold):
-                return self._confidence_gated_geometry_action(
-                    geo_action,
-                    int(goal_id),
-                    eps=0.0,
-                    mode="confidence_gated_geometry",
-                    reason="confidence_below_threshold",
-                    confidence=gate_confidence,
-                )
-            confidence_gated_prediction_ready = True
+        if (self.interventions.disable_blended_scorer and geo_action is None
+                and hasattr(self.env, "grid") and hasattr(self.env, "agent_pos")):
+            frontier = self._find_frontier_cell()
+            scores = ([1.0 - self._compute_distance_gain(index)
+                       for index in range(self.env.action_space_size)]
+                      if frontier is not None else [])
+            action = int(np.argmax(scores)) if scores else int(self._neutral_action())
+            self.last_candidate_scores = scores
+            self.last_action_rationale = self._finalize_action_rationale({
+                "explored": True,
+                "eps": 0.0,
+                "goal_id": int(goal_id),
+                "continuous": False,
+                "best_score": max(scores) if scores else None,
+                "k_candidates": len(scores),
+                "chosen_idx": action,
+                "task_lock": bool(self._task_lock),
+                "selector_mode": "geometry_frontier",
+            }, decision_reason="geometry_frontier")
+            return action
+
+        if (self._rbta_action_candidate_limit == 1
+                and (not self.interventions.disable_blended_scorer or geo_action is None)):
+            action = int(geo_action) if geo_action is not None else int(self._neutral_action())
+            self.last_candidate_scores = []
+            self.last_action_rationale = self._finalize_action_rationale({
+                "explored": False,
+                "eps": 0.0,
+                "goal_id": int(goal_id),
+                "continuous": False,
+                "best_score": None,
+                "k_candidates": 0,
+                "chosen_idx": action,
+                "task_lock": bool(self._task_lock),
+                "selector_mode": "rbta_limited_fallback",
+                "fallback": "geometry" if geo_action is not None else "neutral",
+            }, decision_reason="rbta_limited")
+            return action
 
         # Adaptive ε-greedy: explore less as model converges; task-lock reduces ε (P0-3)
         eps = max(0.02, 0.10 * (1.0 - self.cycle_count / 500.0))
         if self._task_lock:
             eps = 0.0
         rng = self._cycle_rng(self.cycle_count)
-        if not confidence_gated_prediction_ready and eps > 0.0 and rng.random() < eps:
+        if eps > 0.0 and rng.random() < eps:
             pick = int(rng.randint(0, self.env.action_space_size))
             self.last_action_rationale = self._finalize_action_rationale({
                 "explored": True, "eps": float(eps),
@@ -1656,8 +1002,7 @@ class CognitiveCycle:
         # D5 (Energy Efficiency): prefer STAY for grid envs — skip under task-lock (P0-3)
         # Non-grid envs (bandit) have no meaningful stay action; fall through
         if (
-            not confidence_gated_prediction_ready
-            and goal_id == 5
+            goal_id == 5
             and not self._task_lock
             and hasattr(self.env, 'grid')
         ):
@@ -1679,15 +1024,7 @@ class CognitiveCycle:
         # Geometry suggestion (BFS/Manhattan) is blended as an uncertainty-weighted
         # prior — strongest when G' is uncertain, fading as confidence grows.
         # NEW-05 / D-156 / D-157: skip prediction-scored loop when geometry is forced
-        should_skip_blended = (
-            self.interventions.disable_blended_scorer and not confidence_gated
-        ) or (
-            not confidence_gated
-            and self.interventions.adaptive_confidence_gating
-            and not self.interventions.disable_blended_scorer
-            and self.interventions.before_blended_warmup_cycles > 0
-            and self.cycle_count < self.interventions.before_blended_warmup_cycles
-        )
+        should_skip_blended = self.interventions.disable_blended_scorer
         if should_skip_blended and geo_action is not None:
             # D-112/D-133 escape for plain GridWorld (no env.visited): when parked
             # on the extrinsic goal, periodically step to a legal neighbor so long
@@ -1751,10 +1088,11 @@ class CognitiveCycle:
                 # historical implementation used the global numpy RNG and only
                 # scrambled the pre-action prediction, never the candidate
                 # scoring, so it was neither reproducible nor a valid control.
-                if self.interventions.prediction_mode == "scramble":
-                    perm = self._cycle_rng(
-                        int(self.cycle_count) * 1009 + int(action_idx) * 37 + 5
-                    ).permutation(len(predicted.values))
+                if (self.interventions.prediction_mode == "scramble"
+                        or self.interventions.candidate_prediction_mode == "scramble"):
+                    perm = self._decision_rng(3, int(action_idx)).permutation(
+                        len(predicted.values)
+                    )
                     predicted = StateVector(
                         values=predicted.values[perm],
                         precision=predicted.precision,
@@ -1835,7 +1173,7 @@ class CognitiveCycle:
             elif policy == "defer" and geo_action is not None:
                 best_action = int(geo_action)
             elif policy == "random":
-                tie_rng = self._cycle_rng(int(self.cycle_count) * 131 + 17)
+                tie_rng = self._decision_rng(2)
                 best_action = int(tied[int(tie_rng.randint(0, len(tied)))])
             else:
                 best_action = int(tied[0])
@@ -1858,94 +1196,8 @@ class CognitiveCycle:
 
         self.last_candidate_scores = scores_per_action
 
-        # D-156/D-157: adaptive confidence-gating — fall back to pure geometry when
-        # G' is uncertain, even with the blended scorer active.
-        #
-        # Round 7 (NEW-10): agreement-based gating — fall back to pure geometry when the
-        # blended scorer persistently disagrees with the geometry suggestion. This
-        # addresses the finding that one-step prediction confidence is saturated near
-        # 0.99 in GridWorld (one-step transitions are trivially predictable), so the
-        # confidence gate never fires even when chained predictions are unreliable.
-        # The agreement rate directly measures whether G' predictions are useful for
-        # action selection: if the blended scorer keeps disagreeing with the optimal
-        # geometric action, its predictions are not trustworthy.
-        if (
-            self.interventions.adaptive_confidence_gating
-            and not should_skip_blended
-            and geo_action is not None
-            and action_confidences
-        ):
-            mean_conf = float(np.mean(action_confidences))
-
-            # Round 7: record agreement with geometry and compute agreement rate
-            if self.interventions.agreement_gating:
-                agreed = (best_action == geo_action)
-                self._agreement_buffer.append(1.0 if agreed else 0.0)
-                window = max(1, self.interventions.agreement_window)
-                if len(self._agreement_buffer) > window:
-                    self._agreement_buffer.pop(0)
-                agreement_rate = float(
-                    np.mean(self._agreement_buffer)
-                ) if self._agreement_buffer else 1.0
-                self._last_agreement_rate = agreement_rate
-                persistent_disagreement = (
-                    len(self._agreement_buffer) >= window
-                    and agreement_rate < self.interventions.agreement_threshold
-                )
-            else:
-                persistent_disagreement = False
-
-            # A dependency-free discrete G' fallback intentionally reports
-            # conservative confidence.  It must not silently rewrite an
-            # explicitly enabled prediction-scored selection into geometry:
-            # that would make the selector contract depend on whether the
-            # optional pgmpy/Torch stack happened to be installed.  Keep the
-            # backend limitation visible in rationale/observability instead.
-            fallback_backend = (
-                getattr(self.gprime, "discrete_inference_backend", None)
-                == "fallback"
-            )
-            effective_threshold = (
-                float(self.interventions.confidence_gated_threshold)
-                if confidence_gated else self._calibration_threshold
-            )
-            if (
-                not fallback_backend
-                and (mean_conf < effective_threshold or persistent_disagreement)
-            ):
-                best_action = geo_action
-                best_score = None
-                best_components = {
-                    "distance_gain": None,
-                    "pga": None,
-                    "confidence": mean_conf,
-                    "alignment": None,
-                    "prediction_primary": False,
-                    "fact_boost": None,
-                    "adaptive_fallback": True,
-                    "mean_conf_preview": mean_conf,
-                    "agreement_rate": self._last_agreement_rate,
-                }
-                selector_mode = (
-                    "confidence_gated_geometry"
-                    if confidence_gated else "adaptive_geometry_fallback"
-                )
-            else:
-                selector_mode = "prediction_scored"
-        else:
-            selector_mode = "prediction_scored"
-
-        if confidence_gated and selector_mode == "prediction_scored":
-            selector_mode = "confidence_gated_prediction"
-        decision_reason = (
-            "confidence_gated_prediction"
-            if confidence_gated and selector_mode == "confidence_gated_prediction"
-            else "adaptive_geo_fallback"
-            if selector_mode == "adaptive_geometry_fallback"
-            else "confidence_below_threshold"
-            if selector_mode == "confidence_gated_geometry"
-            else "prediction"
-        )
+        selector_mode = "prediction_scored"
+        decision_reason = "prediction"
         rationale = {
             "explored": False, "eps": float(eps),
             "goal_id": int(goal_id), "continuous": False,
@@ -1960,12 +1212,6 @@ class CognitiveCycle:
             ),
             "relevant_fact_ids": [f.fact_id for f in self._relevant_facts],
         }
-        if confidence_gated:
-            rationale.update({
-                "confidence_gated": True,
-                "confidence_threshold": float(self.interventions.confidence_gated_threshold),
-                "rolling_success_rates": dict(self._confidence_gated_last_rates),
-            })
         self.last_action_rationale = self._finalize_action_rationale(
             rationale, decision_reason=decision_reason,
         )
@@ -2154,26 +1400,6 @@ class CognitiveCycle:
         max_dist = 2 * (env.size - 1)
         return float(np.clip(1.0 - dist / max_dist, 0.1, 1.0))
 
-    def _build_planning_wall_grid(self) -> Optional[np.ndarray]:
-        """Merge env wall map with consolidation fact wall hints (P0-5)."""
-        env = self.env
-        if not (hasattr(env, "grid") and hasattr(env, "WALL") and hasattr(env, "size")):
-            return None
-        n = env.size * env.size
-        source = getattr(env, "observed_grid", env.grid)
-        grid = np.array(source, copy=True)
-        if self.current_state is not None and len(self.current_state.values) >= 3 * n:
-            obs_walls = self.current_state.values[2 * n:3 * n].reshape(env.size, env.size)
-            grid = np.where(obs_walls > 0.5, env.WALL, grid)
-        for fact in self._relevant_facts:
-            if fact.state_pattern is None:
-                continue
-            pat = fact.state_pattern.values
-            if len(pat) >= 3 * n:
-                fact_walls = pat[2 * n:3 * n].reshape(env.size, env.size)
-                grid = np.where(fact_walls > 0.5, env.WALL, grid)
-        return grid
-
     def _geometry_candidate_scores(self) -> list:
         """Per-action inverse-Manhattan scores for Observatory Action tab (geometry path)."""
         env = self.env
@@ -2271,7 +1497,7 @@ class CognitiveCycle:
         if use_bfs_planner and tuple(agent_pos) != tuple(goal_pos):
             from phca.evaluation.baselines.search import bfs_action
 
-            best_action = bfs_action(env)
+            best_action = bfs_action(env, full_info=False)
             best_distance = abs(agent_pos[0] - goal_pos[0]) + abs(agent_pos[1] - goal_pos[1])
             score = 1.0 / max(best_distance, 1)
             return best_action, score, {
@@ -2403,7 +1629,7 @@ class CognitiveCycle:
         goal_pos = env.get_goal_position()
         if goal_pos is not None and hasattr(env, "agent_pos"):
             if hasattr(env, "grid") and hasattr(env, "WALL"):
-                grid = self._planning_grid if self._planning_grid is not None else getattr(env, "observed_grid", env.grid)
+                grid = getattr(env, "observed_grid", env.grid)
                 deltas_fn = getattr(env, "get_action_deltas", None)
                 if not callable(deltas_fn):
                     return 0.5
@@ -2435,7 +1661,7 @@ class CognitiveCycle:
         frontier = self._find_frontier_cell()
         if frontier is not None and hasattr(env, "agent_pos"):
             if hasattr(env, "grid") and hasattr(env, "WALL"):
-                grid = self._planning_grid if self._planning_grid is not None else getattr(env, "observed_grid", env.grid)
+                grid = getattr(env, "observed_grid", env.grid)
                 deltas_fn = getattr(env, "get_action_deltas", None)
                 if callable(deltas_fn):
                     action_names = env.get_action_names()
@@ -2460,77 +1686,6 @@ class CognitiveCycle:
              has_agent=hasattr(env, "agent_pos"),
              has_grid=hasattr(env, "grid"))
         return 0.5
-
-    def _run_calibration_probe(self) -> None:
-        """D-158: Self-calibrating confidence gating probe.
-
-        Every `calibration_probe_interval` cycles, evaluate G' prediction
-        accuracy on recent probe data (collected from geometry-selected actions
-        to avoid self-fulfilling prophecy). Compare MC-Dropout confidence with
-        measured MSE-based accuracy and adjust the gating threshold:
-          threshold = max(min_threshold, min(max_threshold, mean_accuracy * 1.1))
-
-        The 1.1 safety margin ensures the threshold is slightly above measured
-        accuracy, so G' must prove itself before being trusted.
-        """
-        if not isinstance(self.gprime, WorldModelMLP):
-            return
-        cfg = self.interventions
-        if len(self._probe_buffer) < cfg.calibration_probe_samples:
-            return  # not enough data yet
-
-        # Use the most recent `calibration_probe_samples` entries
-        recent = self._probe_buffer[-cfg.calibration_probe_samples:]
-        accuracies = []
-        confidences = []
-        for entry in recent:
-            # Recompute MSE-based accuracy on the stored triple
-            s, a, ns = entry["state"], entry["action"], entry["next_state"]
-            acc = self.gprime.get_prediction_accuracy(s, a, ns)
-            accuracies.append(acc)
-            confidences.append(entry["mc_confidence"])
-
-        mean_acc = float(np.mean(accuracies))
-        mean_conf = float(np.mean(confidences))
-
-        # Round 7 (NEW-10): incorporate agreement rate into threshold adjustment.
-        # When the blended scorer persistently disagrees with geometry (low agreement),
-        # the one-step accuracy alone is misleading (structurally high in GridWorld).
-        # We lower the effective accuracy when G' disagrees with geometry (low agreement),
-        # making the gate more likely to fire when predictions are unreliable for navigation.
-        # This is the D-158 disagreement penalty: disagreement → lower effective accuracy → gate fires more.
-        agreements = [e.get("geo_agreement") for e in recent if e.get("geo_agreement") is not None]
-        agreement_rate = float(np.mean(agreements)) if agreements else -1.0
-        if agreement_rate >= 0:
-            disagreement_penalty = max(0, 1.0 - agreement_rate) * 0.3
-            effective_accuracy = mean_acc - disagreement_penalty
-        else:
-            effective_accuracy = mean_acc
-
-        # New threshold = measured accuracy with 10% safety margin
-        new_threshold = max(
-            cfg.calibration_min_threshold,
-            min(cfg.calibration_max_threshold, effective_accuracy * 1.1),
-        )
-        old_threshold = self._calibration_threshold
-        # Smooth the update (50% blend) to avoid oscillation
-        self._calibration_threshold = 0.5 * old_threshold + 0.5 * new_threshold
-
-        self._calibration_probe_history.append({
-            "cycle": self.cycle_count,
-            "mean_accuracy": round(mean_acc, 4),
-            "mean_confidence": round(mean_conf, 4),
-            "old_threshold": round(old_threshold, 4),
-            "new_threshold": round(self._calibration_threshold, 4),
-            "samples": len(recent),
-            "agreement_rate": round(agreement_rate, 4) if agreement_rate >= 0 else None,
-        })
-        _log(logger, "info", "cycle.calibration_probe",
-             cycle=self.cycle_count,
-             accuracy=round(mean_acc, 3),
-             confidence=round(mean_conf, 3),
-             old_gate=round(old_threshold, 3),
-             new_gate=round(self._calibration_threshold, 3))
 
     def _compute_cycle_flops(self) -> float:
         """Compute total FLOPs for current cycle (C3 fix: unified energy signal).
@@ -2620,10 +1775,6 @@ class CognitiveCycle:
             reg_b_energy = reg_b_energy * grid_scale(self.state_dim)
         return reg_b_time, reg_b_energy
 
-    def _anneal_per_beta(self) -> None:
-        anneal_progress = min(1.0, self.cycle_count / PER_BETA_ANNEAL_STEPS)
-        self._per_beta = PER_BETA_INIT + (PER_BETA_FINAL - PER_BETA_INIT) * anneal_progress
-
     def _build_full_composition_tree(
         self, reg_b_time: float, reg_b_energy: float,
     ) -> dict:
@@ -2636,9 +1787,9 @@ class CognitiveCycle:
             "children": [
                 "ASI", "WM", "PE",
                 {"type": "PARALLEL", "id": "regulation_block",
-                 "children": ["MDIM", "CR", "ATTN", "HPM"],
+                 "children": ["MDIM", "CR", "HPM"],
                  "bounds": {"B_time": reg_b_time, "B_energy": reg_b_energy}},
-                "ACTION", "PEU", "TSPL-P", "CYCLE",
+                "ACTION", "PEU", "CYCLE",
             ],
             "bounds": {
                 "B_time": reg_b_time * 2 + 0.050,
@@ -2658,10 +1809,10 @@ class CognitiveCycle:
                 {"type": "SEQUENCE", "id": "prediction_block",
                  "children": ["WM", {"type": "Predict", "id": "G'_PE", "horizon": 1}]},
                 {"type": "PARALLEL", "id": "regulation_block",
-                 "children": ["MDIM", "CR", "ATTN", "HPM"]},
+                 "children": ["MDIM", "CR", "HPM"]},
                 "ACTION",
                 {"type": "SEQUENCE", "id": "feedback_block",
-                 "children": ["PEU", "TSPL-P"]},
+                 "children": ["PEU"]},
                 "CYCLE",
             ],
         }
@@ -2689,7 +1840,7 @@ class CognitiveCycle:
                 {
                     "type": "PARALLEL",
                     "id": "regulation_block",
-                    "children": ["MDIM", "CR", "ATTN", "HPM"],
+                    "children": ["MDIM", "CR", "HPM"],
                     "bounds": {"B_time": reg_b_time, "B_energy": reg_b_energy},
                 },
             ],
@@ -2718,9 +1869,8 @@ class CognitiveCycle:
           - Energy: runtime * 50.0 clamped [0.1, 10.0] for non-G' modules.
             G' uses FLOP-based estimate via ``_cycle_flops / ENERGY_NORM_FLOPS``.
           - Memory: formulaic estimates from state dimensionality (``state_dim * 4 * N``).
-          - Belief entropy: hardcoded 0.1 for ASI, WM, PE, PEU, TSPL-P, CR, HPM, CONSOL, ACTION.
-            G' uses MC-Dropout mutual information; MDIM uses drive-deficit Shannon entropy;
-            ATTN uses attention-weight entropy.
+          - Modules without a meaningful entropy signal omit that measurement.
+            G' uses MC-Dropout mutual information; active MDIM uses drive-deficit entropy.
 
         Args:
             metrics: Current cycle's metrics (with module_timings populated).
@@ -2729,7 +1879,7 @@ class CognitiveCycle:
         if not self._warned_estimated_bounds:
             self._warned_estimated_bounds = True
             _log(logger, "warning", "rbta.estimated_bounds",
-                 detail="energy=runtime×50 memory=formulaic entropy=G'_MDIM_ATTN_only_others_entropy_na")
+                 detail="energy=runtime×50 memory=formulaic entropy=G'_and_active_MDIM_only")
         # Map metric keys → RBTA module IDs
         # Map metric keys → RBTA module IDs.
         # NOTE: action_selection uses "ACTION" (not "WM") to avoid overwriting
@@ -2742,15 +1892,12 @@ class CognitiveCycle:
             "memory_write": "WM",
             "prediction": "PE",
             "peu": "PEU",
-            "tspl": "TSPL-P",
             "action_selection": "ACTION",
             "env_step": "ENV",
             "gprime_learn": "G'",
             "mdim": "MDIM",
             "cr": "CR",
-            "attn": "ATTN",
             "hpm": "HPM",
-            "consolidation": "CONSOL",
             "rbta": "CYCLE",
         }
         if metrics is not None:
@@ -2778,9 +1925,8 @@ class CognitiveCycle:
             "G'": g_mem,
             "PE": max(1_000, sd * 4 * 3),
             "PEU": max(500, sd * 4),
-            "TSPL-P": max(5_000, sd * 4 * 10),
-            "MDIM": 20_000, "CR": 10_000, "ATTN": 5_000,
-            "HPM": 10_000, "CONSOL": 2_000,
+            "MDIM": 20_000, "CR": 10_000,
+            "HPM": 10_000,
         }
         # Energy estimates — FLOP-based primary signal for G' (AF-005 fix).
         # MLP FLOPs/cycle: replay-buffer only (G-017), ~30M FLOPs at h=128, bs=32, ts=4.
@@ -2790,7 +1936,7 @@ class CognitiveCycle:
         for mod, runtime_s in self.runtime_log.items():
             self.energy_log[mod] = max(0.1, min(10.0, runtime_s * 50.0))
         # Fill any missing standard modules at realistic baseline
-        baseline = {"ASI": 2.0, "WM": 1.0, "G'": 5.0, "CONSOL": 0.5}
+        baseline = {"ASI": 2.0, "WM": 1.0, "G'": 5.0}
         for mod, val in baseline.items():
             if mod not in self.energy_log:
                 self.energy_log[mod] = val
@@ -2804,27 +1950,19 @@ class CognitiveCycle:
         g_entropy = self._epistemic_entropy()
         self.belief_entropies = {"G'": g_entropy}
         # MDIM drive-deficit entropy: how spread out drive selection is
-        if hasattr(self, "mdim") and self.mdim is not None:
+        if self.interventions.enable_mdim and self.mdim is not None:
             deficits = np.array([self.mdim.drives[d].deficit for d in range(1, 7)], dtype=np.float64)
             d_norm = deficits / (deficits.sum() + 1e-8)
             d_ent = float(-np.sum(d_norm * np.log(d_norm + 1e-8))) / np.log(6.0)
             self.belief_entropies["MDIM"] = d_ent
-        # Attention weight entropy
-        if hasattr(self, "_attention_weights") and self._attention_weights is not None:
-            aw_abs = np.clip(np.abs(self._attention_weights).flatten(), 1e-8, None)
-            aw_norm = aw_abs / aw_abs.sum()
-            attn_ent = float(-np.sum(aw_norm * np.log(aw_norm))) / np.log(len(aw_norm))
-            self.belief_entropies["ATTN"] = attn_ent
-        # A3 entropy scope: only modules with real epistemic signals (G'/MDIM/ATTN).
-        # Other modules omit entropy → RBTA skips ENTROPY floor (entropy_na).
         self._entropy_na_modules = (
-            "ASI", "WM", "PE", "PEU", "TSPL-P", "CR", "HPM", "CONSOL", "ACTION",
+            "ASI", "WM", "PE", "PEU", "CR", "HPM", "ACTION",
         )
         if not getattr(self, "_entropy_scope_logged", False):
             self._entropy_scope_logged = True
             _log(
                 logger, "info", "rbta.entropy_scope",
-                real_modules=["G'", "MDIM", "ATTN"],
+                real_modules=list(self.belief_entropies),
                 entropy_na_modules=list(self._entropy_na_modules),
                 detail="A3 floors enforced only where epistemic entropy is measured",
             )
@@ -2835,8 +1973,6 @@ class CognitiveCycle:
         """Record the supported model's state coverage and learning hooks."""
         self.gprime_modeled_dims = int(self.state_dim)
         self.gprime_coverage_ratio = 1.0
-        self.tspl_world_model_coupled = hasattr(self.gprime, "set_tspl_bias")
-        self.m3_gprime_replay_effective = hasattr(self.gprime, "learn_m3_episodes")
 
     @classmethod
     def _build_gprime(
@@ -2876,8 +2012,6 @@ class CognitiveCycle:
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
-        noise_profile: Optional[str] = None,
-        noise_intensity: float = 0.1,
     ) -> CognitiveCycle:
         """Build a fully-configured cognitive cycle for any EnvironmentProtocol.
 
@@ -2899,9 +2033,6 @@ class CognitiveCycle:
             action_b_time: RBTA time bound for ACTION module in seconds
             action_b_energy: RBTA energy bound for ACTION module.
             observers: Objects whose ``on_cycle(cycle, metrics)`` runs after each cycle.
-            noise_profile: Sensor noise profile ("gaussian", "dropout",
-                "drift", "salt_pepper"). None = disabled.
-            noise_intensity: Noise level 0.0-1.0 (default 0.1).
 
         Returns:
             Configured CognitiveCycle instance.
@@ -2917,8 +2048,6 @@ class CognitiveCycle:
             raise ValueError("mlp_lr must be positive")
         if gprime_b_time <= 0 or action_b_time <= 0 or action_b_energy <= 0:
             raise ValueError("RBTA time and energy bounds must be positive")
-        if not 0.0 <= noise_intensity <= 1.0:
-            raise ValueError("noise_intensity must be in [0, 1]")
         position_dim = int(env.size * env.size) if hasattr(env, "size") else None
 
         sanitizer = ASISanitizer(
@@ -2940,11 +2069,7 @@ class CognitiveCycle:
 
         engine = PredictionEngine(gprime)
         peu = PredictionErrorUnit()
-        tspl = TSPL(seed=seed)
-        tspl.init_parameters("gprime", (state_dim,))
         iv = interventions or InterventionConfig()
-        if not iv.enable_tspl:
-            tspl.configs[StreamID.P_STREAM].enabled = False
         rbta = RBTAEnforcer(module_bounds=DEFAULT_MODULE_BOUNDS)
 
         rbta.update_bounds(
@@ -2960,40 +2085,20 @@ class CognitiveCycle:
             rbta.update_bounds(module_id, bounds)
 
         mdim = MDIM(state_dim=state_dim)
-        attention = Attention()
         adaptive_controller = AdaptiveParameterController()
         hpm_validator = HPMValidator()
-        m3 = M3EpisodicMemory(
-            state_dim=state_dim, action_dim=action_dim,
-        )
-        consolidation = ConsolidationScheduler(
-            m3=m3, state_dim=state_dim,
-            consolidation_interval=10, max_facts_per_cycle=50,
-        )
-
-        noise_injector: Optional[NoiseInjector] = None
-        if noise_profile is not None:
-            noise_injector = NoiseInjector(
-                sensor_dim=state_dim,
-                initial_profile=noise_profile,
-                initial_intensity=noise_intensity,
-                seed=seed + 100,
-            )
-
         cycle = cls(
             sanitizer=sanitizer, m1=m1, m2=m2, gprime=gprime,
-            engine=engine, peu=peu, tspl=tspl, rbta=rbta,
-            mdim=mdim, attention=attention,
+            engine=engine, peu=peu, rbta=rbta,
+            mdim=mdim,
             adaptive_controller=adaptive_controller,
-            hpm_validator=hpm_validator,
-            consolidation=consolidation, env=env,
+            hpm_validator=hpm_validator, env=env,
             state_dim=state_dim,
             observers=observers,
             interventions=iv,
             trace_collector=trace_collector,
+            seed=seed,
         )
-        if noise_injector is not None:
-            cycle._noise_injector = noise_injector
         cycle._refresh_gprime_coverage()
         return cycle
 
@@ -3010,8 +2115,6 @@ class CognitiveCycle:
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
-        noise_profile: Optional[str] = None,
-        noise_intensity: float = 0.1,
     ) -> CognitiveCycle:
         """Build a cognitive cycle for a MuJoCo physics environment.
 
@@ -3048,8 +2151,6 @@ class CognitiveCycle:
             observers=observers,
             interventions=interventions,
             trace_collector=trace_collector,
-            noise_profile=noise_profile,
-            noise_intensity=noise_intensity,
         )
         cycle.rbta.update_bounds(
             "ENV",
@@ -3062,10 +2163,6 @@ class CognitiveCycle:
         cycle.rbta.update_bounds(
             "CR",
             ResourceBounds(B_time=0.010, B_mem=50_000, B_energy=5.0),
-        )
-        cycle.rbta.update_bounds(
-            "ATTN",
-            ResourceBounds(B_time=0.008, B_mem=20_000, B_energy=2.0),
         )
         cycle.rbta.update_bounds(
             "HPM",
@@ -3101,8 +2198,6 @@ class CognitiveCycle:
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
-        noise_profile: Optional[str] = None,
-        noise_intensity: float = 0.1,
     ) -> CognitiveCycle:
         """Build a cognitive cycle for GridWorld.
 
@@ -3115,9 +2210,10 @@ class CognitiveCycle:
             state_dim: Override state dimensionality (default: auto from env).
             use_continuous: Retained for compatibility; the MLP supports both spaces.
             use_mlp: Must be True; the graph world model is archived.
-            obstacles: Wall positions. If None, generates random walls.
-            partial_obs_radius: If set, the agent sees walls and the goal only
-                within this Manhattan distance. ``None`` means full observability.
+            obstacles: Wall positions. If None, the grid has no walls.
+            partial_obs_radius: If set, walls are remembered within a square
+                radius and the goal becomes known within Manhattan distance;
+                the local 3x3 view remains visible. None means full observability.
             observers: Objects whose ``on_cycle(cycle, metrics)`` runs after each cycle.
 
         Returns:
@@ -3153,7 +2249,5 @@ class CognitiveCycle:
             observers=observers,
             interventions=interventions,
             trace_collector=trace_collector,
-            noise_profile=noise_profile,
-            noise_intensity=noise_intensity,
         )
         return cycle

@@ -18,7 +18,6 @@ def _phca(*args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = _PYTHONPATH
     env["MUJOCO_GL"] = "disabled"
-    env["PHCA_LOG_LEVEL"] = "ERROR"
     return subprocess.run(
         [sys.executable, "-m", "phca", *args],
         capture_output=True,
@@ -38,7 +37,7 @@ def _result(tmp_path: Path, name: str = "r.json") -> dict:
 class TestRun:
     def test_run_writes_result_with_documented_schema(self, tmp_path: Path) -> None:
         result = _result(tmp_path)
-        assert result["schema"] == "phca.result.v3"
+        assert result["schema"] == "phca.result.v4"
         assert result["command"] == "run"
         assert result["config"]["env"] == "grid"
         assert result["config"]["cycles"] == 30
@@ -186,11 +185,11 @@ class TestArgumentValidation:
         assert proc.returncode == 2, proc.stderr
         assert proc.stderr.strip()
 
-    def test_missing_mujoco_exits_3_with_install_hint(self, tmp_path: Path) -> None:
+    def test_missing_gymnasium_exits_3_with_install_hint(self, tmp_path: Path) -> None:
         env = os.environ.copy()
         env["PYTHONPATH"] = _PYTHONPATH
         env["MUJOCO_GL"] = "disabled"
-        blocker = tmp_path / "block" / "mujoco"
+        blocker = tmp_path / "block" / "gymnasium"
         blocker.mkdir(parents=True)
         (blocker / "__init__.py").write_text('raise ImportError("blocked")\n')
         env["PYTHONPATH"] = f"{blocker.parent}{os.pathsep}{_PYTHONPATH}"
@@ -199,7 +198,7 @@ class TestArgumentValidation:
             capture_output=True, text=True, env=env, check=False,
         )
         assert proc.returncode == 3, proc.stderr
-        assert "phca[mujoco]" in proc.stderr
+        assert "phca[continuous]" in proc.stderr
 
 
 class TestBench:
@@ -214,10 +213,13 @@ class TestBench:
         assert {row["selector"] for row in rows} == {"geometry", "learned"}
         for row in rows:
             assert row["size"] == 5
-            assert row["goal_events"] >= 1
-            assert row["mean_goal_latency"] is not None
             assert row["attempts_total"] == 4
             assert row["successes"] + row["timeouts"] + row["censored"] == 4
+            if row["selector"] == "geometry":
+                assert row["goal_events"] >= 1
+                assert row["mean_goal_latency"] is not None
+            elif row["goal_events"] == 0:
+                assert row["mean_goal_latency"] is None
         assert rows[0]["attempt_goals"] == rows[1]["attempt_goals"]
 
     def test_bench_prints_a_table_unless_quiet(self) -> None:
@@ -286,6 +288,16 @@ class TestReplay:
         proc = _phca("replay", "--session", str(path))
         assert proc.returncode == 0, proc.stderr
         assert "phca.result.v2" in proc.stdout
+
+    def test_v3_result_still_replays(self, tmp_path: Path) -> None:
+        result = _result(tmp_path)
+        result["schema"] = "phca.result.v3"
+        result["config"].pop("learning")
+        path = tmp_path / "v3.json"
+        path.write_text(json.dumps(result))
+        proc = _phca("replay", "--session", str(path))
+        assert proc.returncode == 0, proc.stderr
+        assert "phca.result.v3" in proc.stdout
 
 
 def test_cli_import_loads_no_gui_or_graph_stack() -> None:
@@ -370,7 +382,7 @@ class TestReplacedHarnessGuarantees:
         geometry = {row["seed"]: row["successes"] for row in rows if row["selector"] == "geometry"}
         expected = sum(row["successes"] - geometry[row["seed"]]
                        for row in rows if row["selector"] == "random") / 3
-        assert abs(paired["mean_success_difference"] - expected) < 1e-9
+        assert paired["mean_success_difference"] == round(expected, 4)
         low, high = paired["ci95"]
         assert low <= paired["mean_success_difference"] <= high
 
@@ -389,7 +401,6 @@ class TestReplacedHarnessGuarantees:
 
 def test_pendulum_summary_omits_grid_concepts() -> None:
     pytest.importorskip("gymnasium")
-    pytest.importorskip("mujoco")
     proc = _phca("run", "--env", "pendulum", "--cycles", "3", "--seed", "0")
     assert proc.returncode == 0, proc.stderr
     assert "env=pendulum" in proc.stdout
