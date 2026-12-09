@@ -1,8 +1,9 @@
 # attic/
 
 Quarantined code, scripts, tests, and documents removed during minimization.
-Everything here is tracked so history and context remain browsable, but none of
-it is part of the product.
+The retained files are historical material, not part of the product. Some large
+historical artifacts have been removed from the checkout and can be recovered
+from Git as described below.
 
 **Inert by configuration:**
 
@@ -23,6 +24,31 @@ removed, why, and how to recover the code.
 |---|---|---|---|
 | `python/phca/core/cycle_async_methods.py` | Experimental threaded action/learning loops; no entry point enabled them and one test set `_async_mode` directly | The synchronous `step()` loop | Removed in the same commit as this row; `git show <sha>^:python/phca/core/cycle.py` |
 | `python/phca/core/tests/test_cycle_async_only.py` | Tested only the archived threads | — | Same commit |
+
+Five `*_before_graph_cut.py` test snapshots were removed from the checkout
+after comparing each byte-for-byte with its original at `e742d7b^`. Recover a
+snapshot, for example, with `git show e742d7b^:python/phca/core/tests/test_cycle.py`.
+
+Two large, tracked historical MuJoCo observatory traces were also removed from
+the checkout. Neither is used by the supported tests or current measurements;
+their original bytes are still present at `1e9d590`:
+
+| Historical path under `attic/` | Bytes | SHA-256 |
+|---|---:|---|
+| `logs/long_runs/cartpole_multiagent_4000/20260804_103629/timeseries.jsonl` | 35,641,499 | `9af015982c533679d1c35bfee26f76d6a68e0bba0cbfa1c4ea5cc38f3d2e89ed` |
+| `logs/long_runs/reacher_5000/20260804_104309/timeseries.jsonl` | 5,739,540 | `af37066d9b77444c7da2f42053c8d8eefd60d95ff1ccebabeec756b2dc2ded5b` |
+
+For example, recover the first into a temporary file without changing the
+checkout:
+
+```sh
+git show 1e9d590:attic/logs/long_runs/cartpole_multiagent_4000/20260804_103629/timeseries.jsonl > /tmp/phca-cartpole-timeseries.jsonl
+```
+
+This reduces checkout storage by 41,381,039 bytes; it does not reduce Git
+history. A source export or shallow clone without that revision cannot recover
+the traces without obtaining the history. Other historical logs and diagrams
+remain here, and ignored local data is untouched.
 
 ## Ledger
 
@@ -46,4 +72,4 @@ removed, why, and how to recover the code.
 | `logs/`, `results/`, `experiments/`, `research/`, `Diagrams/` | Tracked historical outputs and materials not needed by supported paths; ignored local logs are untouched | Reproducible CLI output and current documentation | `2659eda` |
 | `scripts/phca_causal_eval.py`, `python/tests/test_causal_eval.py` | Standalone historical harness and its exclusive tests are outside the supported CLI; its gate used different metrics | CLI selector comparison; no claim of causal equivalence | `9b02fbb` |
 | `python/phca/evaluation/metrics/`, `baselines/{greedy,random_agent,search}.py` | Statistics and standalone baselines were used only by historical evaluation; the retained cycle still calls BFS | Minimal BFS helper and CLI attempt summaries | `5821cdd` |
-| `python/phca/world_model/{graph,gaussian}.py`, their tests, `python/tests/test_grid_rbta_bounds.py`, and original mixed-purpose tests marked `before_graph_cut` | Experimental graph predictor and exclusive tests are outside the CLI; mixed-purpose behavior tests now exercise the supported predictor | NumPy MLP and retained CLI and cycle tests | `e742d7b` |
+| `python/phca/world_model/{graph,gaussian}.py`, their tests, `python/tests/test_grid_rbta_bounds.py`, and original mixed-purpose tests | Experimental graph predictor and exclusive tests are outside the CLI; mixed-purpose behavior tests now exercise the supported predictor | NumPy MLP and retained CLI and cycle tests; the former `before_graph_cut` snapshots are recoverable from Git as described above | `e742d7b` |
