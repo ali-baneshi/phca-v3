@@ -53,26 +53,41 @@ CLEAN_WHL="$(build_wheel "$WORK/clean" "$WORK/dist-clean")"
 
 echo "[gate] wheel from the working tree (stale build/ output must not leak)"
 mkdir -p "$WORK/tree"
-tar --exclude=.git --exclude=.venv --exclude=logs --exclude=.tmp --exclude=attic \
-    --exclude=node_modules -cf - . | tar -xf - -C "$WORK/tree"
+cp -a "$WORK/clean/." "$WORK/tree/"
+find python/phca -type f -name '*.py' -print0 \
+    | tar --null -T - -cf - | tar -xf - -C "$WORK/tree"
+if [ -d build ]; then cp -a build "$WORK/tree/build"; fi
+if [ -d python/phca.egg-info ]; then
+    mkdir -p "$WORK/tree/python/phca.egg-info"
+    cp -a python/phca.egg-info/. "$WORK/tree/python/phca.egg-info/"
+fi
 mkdir -p "$WORK/tree/build/lib/phca/monitoring"
 echo "STALE = True" > "$WORK/tree/build/lib/phca/monitoring/gate_sentinel.py"
 TREE_WHL="$(build_wheel "$WORK/tree" "$WORK/dist-tree")"
 
 echo "[gate] wheel contents"
-"$PY" - "$CLEAN_WHL" "$TREE_WHL" <<'PY'
+"$PY" - "$CLEAN_WHL" "$TREE_WHL" "$WORK/clean/python" <<'PY'
 import pathlib
 import sys
 import zipfile
 
+source = pathlib.Path(sys.argv[3])
 expected = {
-    path.relative_to("python").as_posix()
-    for path in pathlib.Path("python/phca").rglob("*.py")
+    path.relative_to(source).as_posix()
+    for path in (source / "phca").rglob("*.py")
     if "tests" not in path.parts
 }
+clean_names = None
 for label, wheel_path in (("clean", sys.argv[1]), ("working tree", sys.argv[2])):
     wheel = zipfile.ZipFile(wheel_path)
     names = wheel.namelist()
+    if len(names) != len(set(names)):
+        sys.exit(f"  FAIL ({label}): duplicate wheel entries")
+    if clean_names is None:
+        clean_names = set(names)
+    elif set(names) != clean_names:
+        sys.exit(f"  FAIL ({label}): extra={sorted(set(names) - clean_names)}, "
+                 f"missing={sorted(clean_names - set(names))}")
     modules = {name for name in names if name.endswith(".py")}
     if modules != expected:
         extra = sorted(modules - expected)[:5]

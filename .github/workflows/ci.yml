@@ -26,7 +26,7 @@ jobs:
           pip install .
           python -c "import phca; print(phca.__version__)"
           phca run --cycles 20 --seed 0 --quiet --out /tmp/r.json
-          python -c "import json; d=json.load(open('/tmp/r.json')); assert d['schema']=='phca.result.v2'"
+          python -c "import json; d=json.load(open('/tmp/r.json')); assert d['schema']=='phca.result.v3'"
       - name: Offline gate (import, both wheel builds, wheel contents)
         run: |
           pip install "setuptools>=77"

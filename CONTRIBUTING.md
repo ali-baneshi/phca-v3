@@ -12,10 +12,12 @@ PYTHON=python ./scripts/gate.sh
 ```
 
 The gate checks the interpreter, imports the package, runs every collected
-test, and builds two wheels: one from a clean export of the tracked tree and
-one from the working tree with a stale module planted in `build/`. Both must
-contain exactly the modules under `python/phca/` outside `tests/`. Install
-`.[mujoco]` to exercise the optional Pendulum environment.
+test, and builds wheels from a clean source export and a temporary copy of the
+working tree's Python, `build/`, and egg-info files. It plants a stale module
+in the copy's `build/`; neither build modifies local artifacts or copies local
+environment files. Both wheels must contain exactly the clean source modules
+outside `tests/`. Install `.[mujoco]` to exercise the optional Pendulum
+environment.
 
 Write a failing behaviour test before changing behaviour. When behaviour
 changes on purpose, regenerate the golden runs with
