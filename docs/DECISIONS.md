@@ -102,6 +102,25 @@ make the partial-observation comparison match its stated inputs; the default
 CLI grid has no walls, and the frontier rule is a simple baseline, not an
 optimal exploration algorithm.
 
+## 2026-12-25: explicit integrity and observability contract
+
+Invalid post-action observations and invalid direct world-model inputs are
+rejected before replay or parameter updates. Their prediction error is an
+explicit missing value with a machine-readable status and reason. Resource
+bounds require finite active thresholds; invalid active measurements and
+invalid composite measurements fail closed while independent checks continue.
+
+Persisted CLI results use schema v5. Replay accepts v1 through v5, while the
+historical v4 selector artifact and preregistration remain unchanged. v5 adds
+attempt-level evidence for goal discovery, movement, stationary behavior,
+neutral actions, fallback reasons, and prediction-scored decisions before the
+first arrival. Post-arrival cycles are excluded from that causal count.
+
+The learned selector's geometric frontier fallback is opt-in through
+`--frontier-fallback` and the corresponding library intervention field. It is
+restricted to the RBTA-limited, unknown-goal case and is recorded distinctly;
+the default learned selector retains its neutral fallback.
+
 ## Historical record
 
 The [historical decision log](../attic/docs/DECISIONS.md) keeps the original

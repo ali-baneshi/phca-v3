@@ -18,6 +18,30 @@ violation types. They omit nondeterministic timings. Paired intervals in those
 artifacts are seed-level bootstrap intervals with 2,000 resamples and seed
 20261202; they are conditional on this small simulated task and its controls.
 
+The current result schema is `phca.result.v5`. In addition to the historical
+attempt outcome fields, current results record whether the goal was known at
+attempt start, first goal discovery, position changes, stationary attempts,
+neutral actions, fallback reasons, prediction-scored decisions before first
+arrival, and missing prediction-error reasons. The before-arrival count is
+reset for each attempt and excludes post-arrival activity.
+
+## M4. 2026-12-25 repaired-tree reproducibility probe
+
+The exact 30-seed, 10×10 protocol described in
+`audit/2026-12-25-reproducibility.md` was rerun from source revision `7a89dcd`
+with the prescribed single-threaded environment. It produced geometry
+`212/240`, learned `50/240`, and random `22/240`, with the learned-minus-
+geometry interval `[-5.8667, -4.9000]`. This is newly measured evidence from
+the repaired tree, not a new preregistration.
+
+On this x86_64 host, default OpenBLAS dispatch and explicit
+`OPENBLAS_CORETYPE=Haswell` produced byte-identical one-seed artifacts. Using
+two OpenBLAS/OMP threads changed late prediction-error summaries by small
+amounts while leaving that seed's navigation outcomes unchanged. The results
+therefore support behavioral reproducibility under the stated controls, not a
+claim of bitwise reproducibility across Python, NumPy, BLAS, CPUs, or operating
+systems.
+
 ## Package and checkout footprint
 
 On 2026-12-09, the active package comprised 36 Python files and 8,094 physical
