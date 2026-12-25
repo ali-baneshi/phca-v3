@@ -88,6 +88,11 @@ The learned selector's geometric frontier fallback is now an opt-in
 remains unchanged. It is eligible only when the learned selector has an unknown
 goal and RBTA has limited candidate evaluation to one action; it records a
 `frontier_fallback` selector mode and `geometry_frontier` fallback reason.
-The earlier `213/240` exploratory observation remains post-hoc evidence and is
-not an implementation target, preregistered result, safety recommendation, or
-claim that prediction improves navigation.
+Running the same 30-seed protocol with this flag produced `213/240` successes,
+`2,015` frontier-fallback cycles, `2,645` prediction-scored cycles, and `1,308`
+neutral RBTA-limited fallback cycles. The v5 artifact SHA-256 was
+`dbaa51b88a27fe1391e37d2fa7fba9f8e4bfe330814ca3191090854435a77638`. This
+replicates the earlier exploratory count under an explicit library/CLI policy,
+but remains post-hoc evidence and is not an implementation target,
+preregistered result, safety recommendation, or claim that prediction improves
+navigation.
