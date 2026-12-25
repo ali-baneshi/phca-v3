@@ -35,9 +35,10 @@ Status: current known limits; checked against the working tree on 2026-12-09.
 - Attention weighting, TSPL bias, detector-driven recovery and failure-cascade
   integration are archived. The remaining entropy-triggered neutral action does
   not establish that an unsafe situation will be detected or controlled.
-- Focused tests cover an unreachable GridWorld goal, one non-finite sensor
-  reading, and a short large-grid run; they do not establish robustness across
-  all failure modes.
+- Focused tests cover invalid observations, model inputs, prediction errors,
+  replay protection, resource readings and bounds, timing policy, optional
+  Pendulum, unreachable goals and short large-grid runs; they do not establish
+  robustness across all failure modes.
 - Invalid post-action observations are rejected before prediction-error
   calculation, replay insertion, or predictor updates. Their prediction-error
   metric is explicitly missing with a reason; three consecutive invalid

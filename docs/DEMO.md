@@ -54,9 +54,13 @@ relative to earlier runs. A selector can fail every attempt, and averages over
 successful arrivals are then absent.
 
 New results use schema `phca.result.v5`; `replay` reprints stored summaries rather
-than executing a trajectory. It also accepts historical v1–v4 files and labels
+than executing a trajectory. It also accepts historical v1–v5 files and labels
 v1's older goal-event semantics. Invalid sessions exit with a usage error.
 The JSON `timing` fields are measured and vary between runs.
+
+Use `--frontier-fallback` with `--selector learned` only for the documented
+post-hoc exploratory policy. It is disabled by default and is recorded in the
+result configuration and selector-mode counts.
 
 For the optional headless Pendulum, install `.[continuous]` and run
 `phca run --env pendulum --cycles 100 --seed 0`. The older `.[mujoco]` extra
