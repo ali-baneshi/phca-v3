@@ -163,6 +163,39 @@ class TestRun:
         assert result["config"]["selector"] == "learned"
         assert "prediction_scored" in result["summary"]["selector_mode_counts"]
 
+    def test_observability_fields_exclude_post_arrival_prediction_cycles(self) -> None:
+        from phca import cli
+
+        _, history, latencies, attempts = cli._run_cycles(
+            "grid", 5, 0, "learned", 60, 20,
+        )
+        summary = cli._summarize(history, latencies, attempts)
+        assert all({
+            "goal_known_at_attempt_start", "goal_discovery_cycle", "position_changes",
+            "stationary", "neutral_actions", "prediction_scored_before_arrival",
+            "fallback_reasons",
+        }.issubset(attempt) for attempt in attempts)
+        assert summary["prediction_scored_decisions_before_first_arrival"] == sum(
+            attempt["prediction_scored_before_arrival"] for attempt in attempts
+        )
+        assert summary["prediction_scored_decisions_before_first_arrival"] <= sum(
+            1 for metric in history if metric.selector_mode == "prediction_scored"
+        )
+
+    def test_frontier_fallback_is_opt_in_for_learned_selector(self, tmp_path: Path) -> None:
+        from phca import cli
+
+        path = tmp_path / "frontier.json"
+        proc = _phca(
+            "run", "--cycles", "20", "--seed", "0", "--selector", "learned",
+            "--frontier-fallback", "--quiet", "--out", str(path),
+        )
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(path.read_text())
+        assert result["config"]["frontier_fallback"] is True
+        assert cli._interventions("learned", "defer", "normal", frontier_fallback=True).frontier_fallback is True
+        assert cli._interventions("geometry", "defer", "normal", frontier_fallback=True).frontier_fallback is False
+
 
 class TestArgumentValidation:
     @pytest.mark.parametrize(

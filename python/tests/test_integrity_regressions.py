@@ -7,7 +7,6 @@ import pytest
 
 from phca.config import DriveID, GoalVector, ResourceBounds
 from phca.core.cycle import CognitiveCycle
-from phca.environments.grid_world import GridWorld
 from phca.regulation.rbta_enforcer import EnforcerAction, RBTAEnforcer
 
 

@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from phca.config import ConstraintViolation, ResourceBounds
-from phca.logging import logger, _log
 
 
 class BoundType(Enum):

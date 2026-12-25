@@ -72,8 +72,19 @@ def test_supported_run_matches_golden(size: int, seed: int, selector: str) -> No
     expected = json.loads(path.read_text(encoding="utf-8"))
 
     for key in ("case", "actions", "goal_reached", "selector_modes", "rbta_actions",
-                "violation_types", "goal_latencies", "attempts"):
+                "violation_types", "goal_latencies"):
         assert actual[key] == expected[key], f"{path.name}: {key} differs"
+
+    legacy_attempts = [
+        {key: attempt[key] for key in ("arrival_cycle", "cycles", "goal", "status")}
+        for attempt in actual["attempts"]
+    ]
+    assert legacy_attempts == expected["attempts"], f"{path.name}: attempts differs"
+    assert all({
+        "goal_known_at_attempt_start", "goal_discovery_cycle", "position_changes",
+        "stationary", "neutral_actions", "prediction_scored_before_arrival",
+        "fallback_reasons",
+    }.issubset(attempt) for attempt in actual["attempts"])
 
     for index, (got, want) in enumerate(zip(actual["prediction_error"],
                                            expected["prediction_error"])):

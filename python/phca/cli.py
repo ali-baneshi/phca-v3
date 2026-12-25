@@ -164,11 +164,14 @@ def _run_cycles(
         metrics.position_changed = before_pos is not None and after_pos != before_pos
         metrics.goal_known = goal_known(cycle.env)
         metrics.first_goal_discovery = bool(not goal_known_before and metrics.goal_known)
+        metrics.prediction_scored_before_first_arrival = bool(
+            metrics.selector_mode == "prediction_scored" and arrival is None
+        )
         if metrics.position_changed:
             attempt_position_changes += 1
         if getattr(metrics, "action_name", "") in ("STAY", "continuous_safe_mode"):
             attempt_neutral_actions += 1
-        if metrics.selector_mode == "prediction_scored" and arrival is None:
+        if metrics.prediction_scored_before_first_arrival:
             attempt_prediction_scored_before_arrival += 1
         fallback = rationale.get("fallback") or rationale.get("decision_reason")
         if fallback and metrics.selector_mode in {
@@ -273,7 +276,7 @@ def _summarize(
             for m in history
         ),
         "prediction_scored_decisions_before_first_arrival": sum(
-            m.selector_mode == "prediction_scored" and not bool(getattr(m, "goal_events", 0))
+            bool(getattr(m, "prediction_scored_before_first_arrival", False))
             for m in history
         ),
     }
@@ -399,12 +402,13 @@ def _print_bench(result: Dict[str, Any]) -> None:
     for row in result["rows"]:
         mean = row["mean_goal_latency"]
         first = row["first_goal_cycle"]
+        late_error = row["prediction_error_late"]
         print(
             f"{row['size']:>4} {row['seed']:>4} {row['selector']:<9} "
             f"{row['goal_events']:>5} "
             f"{(f'{mean:.1f}' if mean is not None else '-'):>12} "
             f"{(str(first) if first is not None else '-'):>10} "
-            f"{(f'{row['prediction_error_late']:.3f}' if row['prediction_error_late'] is not None else '-'):>8}"
+            f"{(f'{late_error:.3f}' if late_error is not None else '-'):>8}"
         )
     print()
     for agg in result["aggregate"]:
@@ -497,9 +501,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.env == "pendulum":
         grid_options = ("size", "selector", "tie_policy", "model_input",
                         "partial_obs_radius", "relocate_goal_every", "frontier_fallback")
-        if any(
-            getattr(args, option) not in (None, False) for option in grid_options
-        ):
+        explicit_grid_option = any(
+            getattr(args, option) is not None
+            if option != "frontier_fallback"
+            else bool(getattr(args, option))
+            for option in grid_options
+        )
+        if explicit_grid_option:
             raise UsageError(
                 "--size, --selector, --tie-policy, --model-input, --partial-obs-radius, "
                 "--relocate-goal-every and --frontier-fallback apply to --env grid only"
