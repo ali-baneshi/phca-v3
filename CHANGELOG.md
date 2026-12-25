@@ -1,6 +1,6 @@
 # Changelog
 
-Status: current release notes; checked against the working tree on 2026-12-09.
+Status: current release notes; checked against the working tree on 2026-12-25.
 
 ## Unreleased
 

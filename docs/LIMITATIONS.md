@@ -1,6 +1,6 @@
 # Limitations
 
-Status: current known limits; checked against the working tree on 2026-12-09.
+Status: current known limits; checked against the working tree on 2026-12-25.
 
 - The default GridWorld action policy is geometric, not prediction-selected.
   Predictor learning and goal navigation therefore do not establish that the

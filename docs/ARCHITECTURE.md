@@ -1,6 +1,6 @@
 # Architecture
 
-Status: current synchronous execution; checked against the working tree on 2026-12-09.
+Status: current synchronous execution; checked against the working tree on 2026-12-25.
 
 `phca.core.cycle.CognitiveCycle.step` runs synchronously:
 
@@ -13,7 +13,9 @@ Status: current synchronous execution; checked against the working tree on 2026-
    uses Manhattan or BFS geometry. With an unknown goal it follows a simple
    frontier based on the observed map. Neither uses candidate model predictions.
 4. Calculate prediction error and update the NumPy MLP using its bounded replay
-   buffer. `--learning off` disables its weight updates.
+   buffer. Invalid post-action observations are rejected before this step,
+   publish an explicit missing error, and leave replay and parameters unchanged.
+   `--learning off` disables its weight updates.
 5. Check resource bounds again, publish metrics and optional traces, and advance
    the counter. A terminal environment transition resets the environment and
    model episode state.

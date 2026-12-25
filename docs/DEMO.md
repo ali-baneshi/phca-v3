@@ -1,6 +1,6 @@
 # Demo and benchmark
 
-Status: current CLI guide; checked against the working tree on 2026-12-09.
+Status: current CLI guide; checked against the working tree on 2026-12-25.
 
 After installing the package as described in the README, run:
 
