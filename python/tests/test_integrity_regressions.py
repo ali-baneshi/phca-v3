@@ -59,6 +59,71 @@ def test_rbta_missing_measurement_is_omitted_but_explicit_none_fails_closed() ->
     assert invalid[0].reason == "invalid_measurement"
 
 
+def test_rbta_independent_invalid_measurements_do_not_hide_other_faults() -> None:
+    rbta = RBTAEnforcer({
+        "MOD": ResourceBounds(B_time=1.0, B_mem=10.0, B_energy=1.0, entropy_floor=0.5),
+    })
+    violations, action = rbta.check_cycle(
+        runtime_log={"MOD": np.nan},
+        memory_log={"MOD": 100.0},
+        energy_log={"MOD": np.inf},
+        belief_entropies={"MOD": 0.0},
+        sensor_failure_count=0,
+    )
+    assert action == EnforcerAction.TERMINATE
+    assert {item.bound_type for item in violations} == {"TIME", "MEM", "ENERGY", "ENTROPY"}
+    assert all(np.isfinite(item.severity) for item in violations)
+
+
+def test_rbta_nested_composite_invalid_measurements_are_finite_and_reported() -> None:
+    rbta = RBTAEnforcer({})
+    tree = {
+        "type": "SEQUENCE",
+        "children": [
+            "A",
+            {
+                "type": "PARALLEL",
+                "children": ["B", "C"],
+                "bounds": {"B_time": 1.0, "B_energy": 1.0},
+            },
+        ],
+        "bounds": {"B_time": 10.0, "B_energy": 10.0},
+    }
+    violations, action = rbta.check_cycle(
+        runtime_log={"A": np.nan, "B": 0.1, "C": 0.2},
+        memory_log={},
+        energy_log={"A": 0.1, "B": np.inf, "C": 0.2},
+        belief_entropies={},
+        sensor_failure_count=0,
+        composition_tree=tree,
+    )
+    assert action == EnforcerAction.TERMINATE
+    assert {item.module_id for item in violations} >= {"A", "B"}
+    assert all(np.isfinite(item.severity) for item in violations)
+    assert all(item.measured is None or np.isfinite(item.measured) for item in violations)
+    assert all(item.allowed is None or np.isfinite(item.allowed) for item in violations)
+
+
+def test_rbta_invalid_composite_bound_fails_closed() -> None:
+    rbta = RBTAEnforcer({})
+    violations, action = rbta.check_cycle(
+        runtime_log={"A": 0.1},
+        memory_log={},
+        energy_log={"A": 0.1},
+        belief_entropies={},
+        sensor_failure_count=0,
+        composition_tree={
+            "type": "SEQUENCE",
+            "children": ["A"],
+            "bounds": {"B_time": np.nan},
+        },
+    )
+    assert action == EnforcerAction.TERMINATE
+    assert len(violations) == 1
+    assert violations[0].reason == "invalid_bound"
+    assert np.isfinite(violations[0].severity)
+
+
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 def test_post_action_nonfinite_observation_skips_learning_and_recovers(
     monkeypatch: pytest.MonkeyPatch, value: float,

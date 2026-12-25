@@ -308,8 +308,12 @@ class RBTAEnforcer:
                 # Leaf module — look up runtime from runtime_log and
                 # energy from energy_log (GAP-001/GAP-004 fix: energy_log
                 # contains estimated Joules, runtime_log contains seconds).
-                child_times.append(runtime_log.get(child, 0.0))
-                child_energies.append(energy_log.get(child, 0.0))
+                child_times.append(self._composite_measurement(
+                    runtime_log, child, BoundType.TIME.value, violations,
+                ))
+                child_energies.append(self._composite_measurement(
+                    energy_log, child, BoundType.ENERGY.value, violations,
+                ))
 
         if not child_times:
             return
@@ -330,27 +334,93 @@ class RBTAEnforcer:
         # Check against composite bounds
         if tree_bounds is not None:
             # Time check
-            bound = tree_bounds.get("B_time", float("inf"))
-            if isinstance(bound, ResourceBounds):
-                bound = bound.B_time
-            if not warmup and not self.timing_independent and total_time > bound:
+            bound = self._composite_bound(
+                tree_bounds, "B_time", f"composite:{tree.get('id', op)}",
+                BoundType.TIME.value, violations,
+            )
+            if (
+                bound is not None
+                and not warmup
+                and not self.timing_independent
+                and total_time > bound
+            ):
                 violations.append(ConstraintViolation(
                     module_id=f"composite:{tree.get('id', op)}",
                     bound_type=BoundType.TIME.value,
                     measured=total_time,
-                    allowed=float(bound),
+                    allowed=bound,
                 ))
             # Energy check (v3.0 §2.1.1 Def 3.6)
-            energy_bound = tree_bounds.get("B_energy", float("inf"))
-            if isinstance(energy_bound, ResourceBounds):
-                energy_bound = energy_bound.B_energy
-            if not warmup and not self.timing_independent and total_energy > energy_bound:
+            energy_bound = self._composite_bound(
+                tree_bounds, "B_energy", f"composite:{tree.get('id', op)}",
+                BoundType.ENERGY.value, violations,
+            )
+            if (
+                energy_bound is not None
+                and not warmup
+                and not self.timing_independent
+                and total_energy > energy_bound
+            ):
                 violations.append(ConstraintViolation(
                     module_id=f"composite:{tree.get('id', op)}",
                     bound_type=BoundType.ENERGY.value,
                     measured=total_energy,
-                    allowed=float(energy_bound),
+                    allowed=energy_bound,
                 ))
+
+    @classmethod
+    def _composite_measurement(
+        cls,
+        measurements: Dict[str, float],
+        module_id: str,
+        bound_type: str,
+        violations: List[ConstraintViolation],
+    ) -> float:
+        """Read a composite leaf measurement without allowing NaN propagation."""
+        if module_id not in measurements:
+            return 0.0
+        value = measurements[module_id]
+        if not cls._is_finite_scalar(value):
+            violations.append(cls._invalid_measurement_violation(
+                module_id, bound_type, None,
+            ))
+            return 0.0
+        return float(value)
+
+    @classmethod
+    def _composite_bound(
+        cls,
+        tree_bounds: Any,
+        name: str,
+        module_id: str,
+        bound_type: str,
+        violations: List[ConstraintViolation],
+    ) -> Optional[float]:
+        """Read a finite composite bound, preserving omitted checks."""
+        if isinstance(tree_bounds, ResourceBounds):
+            raw = getattr(tree_bounds, name, None)
+        elif isinstance(tree_bounds, dict):
+            if name not in tree_bounds:
+                return None
+            raw = tree_bounds[name]
+        else:
+            raw = tree_bounds
+        if raw is None:
+            return None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            value = float("nan")
+        if not np.isfinite(value) or value <= 0.0:
+            violations.append(ConstraintViolation(
+                module_id=module_id,
+                bound_type=bound_type,
+                measured=None,
+                allowed=None,
+                reason="invalid_bound",
+            ))
+            return None
+        return value
 
     def _compute_subtree_runtime(
         self, tree: Dict, runtime_log: Dict[str, float]
@@ -374,7 +444,7 @@ class RBTAEnforcer:
             if isinstance(child, dict):
                 child_times.append(self._compute_subtree_runtime(child, runtime_log))
             elif isinstance(child, str):
-                child_times.append(runtime_log.get(child, 0.0))
+                child_times.append(self._finite_or_zero(runtime_log.get(child, 0.0)))
 
         if not child_times:
             return 0.0
@@ -415,7 +485,7 @@ class RBTAEnforcer:
                 # Read energy from energy_log (proper log dict containing
                 # estimated Joules). Fix GAP-001/GAP-004: was reading from
                 # runtime_log with bare keys, getting seconds not Joules.
-                child_energies.append(energy_log.get(child, 0.0))
+                child_energies.append(self._finite_or_zero(energy_log.get(child, 0.0)))
 
         if not child_energies:
             return 0.0
@@ -426,6 +496,14 @@ class RBTAEnforcer:
             return sum(child_energies) + EPSILON_COMM
         else:
             return sum(child_energies)  # fallback
+
+    @staticmethod
+    def _finite_or_zero(value: Any) -> float:
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        return numeric if np.isfinite(numeric) else 0.0
 
     def update_bounds(self, module_id: str, bounds: ResourceBounds) -> None:
         """Update bounds for a module (e.g., when new modules are registered).
