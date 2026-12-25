@@ -304,12 +304,14 @@ class WorldModelMLP:
                 confidence: Prediction confidence in [0, 1], scaled by
                     epistemic uncertainty — lower when MC variance is high.
         """
-        x = np.concatenate([state.values.astype(np.float32), action.astype(np.float32)])
+        x = self._validated_input(state, action)
 
         # MC Dropout forward passes
         mc_outs: List[np.ndarray] = []
         for _ in range(self.mc_samples):
             z1, z2, out = self._forward_mc(x)
+            if not np.all(np.isfinite(out)):
+                raise ValueError("world-model prediction contains non-finite values")
             mc_outs.append(out)
 
         mean_out = np.mean(mc_outs, axis=0).astype(np.float32)
@@ -342,6 +344,8 @@ class WorldModelMLP:
         self._last_mutual_info_mean = mutual_info_mean
         # confidence = 1.0 - 0.5 * mutual_info  (pure epistemic, p95-based)
         confidence = float(np.clip(1.0 - 0.5 * mutual_info, 0.01, 1.0))
+        if not np.isfinite(confidence):
+            raise ValueError("world-model confidence is non-finite")
 
         return (
             StateVector(
@@ -385,42 +389,93 @@ class WorldModelMLP:
             state_t1: Observed state at time t+1 (target).
             error: Scalar prediction error (logged, not used in gradient — per-dim attention weights modulate instead).
         """
+        x = self._validated_input(state_t, action)
+        target = self._validated_target(state_t1)
+        if not np.isfinite(float(error)):
+            raise ValueError("learning error must be finite")
+
         # Redo forward pass with the actual action for immediate learning
-        x = np.concatenate([state_t.values.astype(np.float32), action.astype(np.float32)])
         self._last_input = x
         z1, z2, out = self._forward(x)
         self._last_activations = (z1, z2, out)
-
-        target = state_t1.values.astype(np.float32)
+        if not np.all(np.isfinite(out)):
+            raise ValueError("world-model forward output contains non-finite values")
 
         # Store in replay buffer
+        replay_len_before = len(self._replay_buffer)
+        replay_idx_before = self._replay_idx
+        replaced = None
         if len(self._replay_buffer) < self.replay_capacity:
             self._replay_buffer.append((x.copy(), target.copy()))
         else:
-            self._replay_buffer[self._replay_idx % self.replay_capacity] = (x.copy(), target.copy())
+            slot = self._replay_idx % self.replay_capacity
+            replaced = self._replay_buffer[slot]
+            self._replay_buffer[slot] = (x.copy(), target.copy())
         self._replay_idx += 1
 
-        # Unified learning rate for both branches (G-017 fix).
-        effective_lr = self.lr * 0.5
+        try:
+            # Unified learning rate for both branches (G-017 fix).
+            effective_lr = self.lr * 0.5
 
-        # Warm-up: buffer too small to form a mini-batch — single online
-        # step, then return (no replay in the same cycle).
-        if len(self._replay_buffer) < self.batch_size:
-            grad = self._backward(x, z1, z2, out, target, per_dim_weights=self._attention_weights)
-            self._apply_gradient(grad, lr=effective_lr)
-            return
+            # Warm-up: buffer too small to form a mini-batch — single online
+            # step, then return (no replay in the same cycle).
+            if len(self._replay_buffer) < self.batch_size:
+                grad = self._backward(x, z1, z2, out, target, per_dim_weights=self._attention_weights)
+                self._apply_gradient(grad, lr=effective_lr)
+                return
 
-        # Steady state: replay-only. The current transition is in the
-        # buffer and is learned only if sampled into a mini-batch.
-        batch_size = self.batch_size
-        n_steps = self.train_steps
-        for _ in range(n_steps):
-            indices = self.rng.randint(0, len(self._replay_buffer), size=batch_size)
-            X = np.stack([self._replay_buffer[i][0] for i in indices]).astype(np.float32)
-            T = np.stack([self._replay_buffer[i][1] for i in indices]).astype(np.float32)
-            Z1, Z2, Out = self._forward_batch(X)
-            avg_grad = self._backward_batch(X, Z1, Z2, Out, T, per_dim_weights=self._attention_weights)
-            self._apply_gradient(avg_grad, lr=effective_lr)
+            # Steady state: replay-only. The current transition is in the
+            # buffer and is learned only if sampled into a mini-batch.
+            batch_size = self.batch_size
+            n_steps = self.train_steps
+            for _ in range(n_steps):
+                indices = self.rng.randint(0, len(self._replay_buffer), size=batch_size)
+                X = np.stack([self._replay_buffer[i][0] for i in indices]).astype(np.float32)
+                T = np.stack([self._replay_buffer[i][1] for i in indices]).astype(np.float32)
+                if not np.all(np.isfinite(X)) or not np.all(np.isfinite(T)):
+                    raise ValueError("replay batch contains non-finite values")
+                Z1, Z2, Out = self._forward_batch(X)
+                if not np.all(np.isfinite(Out)):
+                    raise ValueError("world-model batch output contains non-finite values")
+                avg_grad = self._backward_batch(X, Z1, Z2, Out, T, per_dim_weights=self._attention_weights)
+                self._apply_gradient(avg_grad, lr=effective_lr)
+        except Exception:
+            self._replay_idx = replay_idx_before
+            if replay_len_before < self.replay_capacity:
+                del self._replay_buffer[replay_len_before:]
+            elif replaced is not None:
+                self._replay_buffer[replay_idx_before % self.replay_capacity] = replaced
+            raise
+
+    def _validated_input(self, state: StateVector, action: np.ndarray) -> np.ndarray:
+        values = np.asarray(state.values)
+        precision = np.asarray(state.precision)
+        if values.shape != (self.state_dim,) or precision.shape != (self.state_dim,):
+            raise ValueError("world-model state has an unexpected shape")
+        try:
+            if not np.all(np.isfinite(values)) or not np.all(np.isfinite(precision)):
+                raise ValueError("world-model state contains non-finite values")
+            state_values = np.asarray(values, dtype=np.float32)
+            action_values = np.asarray(action, dtype=np.float32)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("world-model input is not a finite numeric array") from exc
+        if action_values.shape != (self.action_dim,):
+            raise ValueError("world-model action has an unexpected shape")
+        if not np.all(np.isfinite(state_values)) or not np.all(np.isfinite(action_values)):
+            raise ValueError("world-model input contains non-finite values")
+        return np.concatenate([state_values, action_values]).astype(np.float32, copy=False)
+
+    def _validated_target(self, state: StateVector) -> np.ndarray:
+        target = np.asarray(state.values)
+        if target.shape != (self.state_dim,):
+            raise ValueError("world-model target has an unexpected shape")
+        try:
+            target = np.asarray(target, dtype=np.float32)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("world-model target is not numeric") from exc
+        if not np.all(np.isfinite(target)):
+            raise ValueError("world-model target contains non-finite values")
+        return target.copy()
 
     def last_input_sensitivity(self, state_dim: int) -> float:
         """Return Φ = ||d_mean(out)/dx_state|| / sqrt(state_dim).
@@ -749,18 +804,27 @@ class WorldModelMLP:
             grad: Dict with keys matching get_theta().
             lr: Learning rate.
         """
-        self._v["gprime_w1"] = self._momentum * self._v["gprime_w1"] + lr * grad["gprime_w1"]
-        self.w1 -= self._v["gprime_w1"]
-        self._v["gprime_b1"] = self._momentum * self._v["gprime_b1"] + lr * grad["gprime_b1"]
-        self.b1 -= self._v["gprime_b1"]
-        self._v["gprime_w2"] = self._momentum * self._v["gprime_w2"] + lr * grad["gprime_w2"]
-        self.w2 -= self._v["gprime_w2"]
-        self._v["gprime_b2"] = self._momentum * self._v["gprime_b2"] + lr * grad["gprime_b2"]
-        self.b2 -= self._v["gprime_b2"]
-        self._v["gprime_w3"] = self._momentum * self._v["gprime_w3"] + lr * grad["gprime_w3"]
-        self.w3 -= self._v["gprime_w3"]
-        self._v["gprime_b3"] = self._momentum * self._v["gprime_b3"] + lr * grad["gprime_b3"]
-        self.b3 -= self._v["gprime_b3"]
+        parameter_names = ("w1", "b1", "w2", "b2", "w3", "b3")
+        velocity_names = (
+            "gprime_w1", "gprime_b1", "gprime_w2",
+            "gprime_b2", "gprime_w3", "gprime_b3",
+        )
+        candidate_velocities: Dict[str, np.ndarray] = {}
+        candidate_parameters: Dict[str, np.ndarray] = {}
+        for parameter_name, velocity_name in zip(parameter_names, velocity_names):
+            gradient = np.asarray(grad[velocity_name], dtype=np.float32)
+            if gradient.shape != getattr(self, parameter_name).shape or not np.all(np.isfinite(gradient)):
+                raise ValueError("gradient contains non-finite or mismatched values")
+            velocity = self._momentum * self._v[velocity_name] + lr * gradient
+            parameter = getattr(self, parameter_name) - velocity
+            if not np.all(np.isfinite(velocity)) or not np.all(np.isfinite(parameter)):
+                raise ValueError("gradient update would make model state non-finite")
+            candidate_velocities[velocity_name] = velocity.astype(np.float32, copy=False)
+            candidate_parameters[parameter_name] = parameter.astype(np.float32, copy=False)
+
+        for parameter_name, velocity_name in zip(parameter_names, velocity_names):
+            setattr(self, parameter_name, candidate_parameters[parameter_name])
+            self._v[velocity_name] = candidate_velocities[velocity_name]
 
     def get_prediction_accuracy(self, state, action, target) -> float:
         """Get MLP prediction accuracy (G-019 compatibility).

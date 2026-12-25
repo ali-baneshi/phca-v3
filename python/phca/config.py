@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Union
+from typing import Optional, Union
 
 
 # ── Action Space Types (Phase 6 — continuous-action unlock) ────
@@ -149,20 +149,31 @@ class ResourceBounds:
         B_energy: max energy (Joules, estimated from FLOPs)
         entropy_floor: minimum acceptable H(beliefs) — A3 enforcement
     """
-    B_time: float
-    B_mem: float
-    B_energy: float
-    entropy_floor: float = 0.01  # default ε > 0 per A3
+    B_time: Optional[float]
+    B_mem: Optional[float]
+    B_energy: Optional[float]
+    entropy_floor: Optional[float] = 0.01  # None disables the entropy check
 
     def __post_init__(self):
-        if self.B_time <= 0:
-            raise ValueError(f"B_time must be positive, got {self.B_time}")
-        if self.B_mem <= 0:
-            raise ValueError(f"B_mem must be positive, got {self.B_mem}")
-        if self.B_energy <= 0:
-            raise ValueError(f"B_energy must be positive, got {self.B_energy}")
-        if self.entropy_floor < 0:
-            raise ValueError(f"entropy_floor must be non-negative, got {self.entropy_floor}")
+        for name, value, minimum, relation in (
+            ("B_time", self.B_time, 0.0, "positive"),
+            ("B_mem", self.B_mem, 0.0, "positive"),
+            ("B_energy", self.B_energy, 0.0, "positive"),
+            ("entropy_floor", self.entropy_floor, 0.0, "non-negative"),
+        ):
+            if value is None:
+                continue
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be finite or None, got {value!r}") from exc
+            if not np.isfinite(numeric):
+                raise ValueError(f"{name} must be finite or None, got {value}")
+            if relation == "positive" and numeric <= minimum:
+                raise ValueError(f"{name} must be positive, got {value}")
+            if relation == "non-negative" and numeric < minimum:
+                raise ValueError(f"{name} must be non-negative, got {value}")
+            setattr(self, name, numeric)
 
 
 @dataclass
@@ -185,10 +196,10 @@ class GoalVector:
 
     @property
     def drive_name(self) -> str:
-        try:
-            return DriveID(f"D{self.drive_id}").value
-        except ValueError:
-            return f"unknown_drive_{self.drive_id}"
+        drives = list(DriveID)
+        if 1 <= self.drive_id <= len(drives):
+            return drives[self.drive_id - 1].value
+        return f"unknown_drive_{self.drive_id}"
 
 
 @dataclass
@@ -205,14 +216,22 @@ class ConstraintViolation:
     """
     module_id: str
     bound_type: str  # "TIME", "MEM", "ENERGY", "ENTROPY", "SENSOR"
-    measured: float
-    allowed: float
+    measured: Optional[float]
+    allowed: Optional[float]
     severity: float = 0.5
+    reason: Optional[str] = None
 
     def __post_init__(self):
         # Severity = normalised absolute deviation from bound, direction-agnostic.
         # Works for both "over" (TIME/MEM/ENERGY/SENSOR: measured > allowed) and
         # "under" (ENTROPY: measured < allowed) violations.
+        if self.reason is not None or self.measured is None or self.allowed is None:
+            self.severity = 1.0
+            return
+        if not np.isfinite(self.measured) or not np.isfinite(self.allowed):
+            self.severity = 1.0
+            self.reason = "invalid_measurement"
+            return
         if self.allowed > 0:
             ratio = abs(self.measured - self.allowed) / max(self.allowed, 1e-9)
             self.severity = float(np.clip(ratio / 5.0, 0.0, 1.0))

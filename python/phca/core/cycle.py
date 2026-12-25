@@ -77,7 +77,9 @@ class CycleMetrics:
     """Metrics collected per cognitive cycle."""
     cycle_id: int = 0
     latency_ms: float = 0.0
-    prediction_error: float = 0.0
+    prediction_error: Optional[float] = None
+    prediction_error_status: str = "missing"
+    prediction_error_reason: Optional[str] = None
     prediction_confidence: float = 0.0  # epistemic (MC dropout)
     prediction_quality: float = 1.0  # post-PEU accuracy proxy in [0.01, 1]
     display_confidence: float = 0.0  # min(epistemic, quality) for Observatory chrome
@@ -186,7 +188,9 @@ class CognitiveCycle:
         self._attention_weights: np.ndarray = np.ones(self.state_dim, dtype=np.float32)
 
         # P0: pre-action planning state (MDIM before action, facts → wall map)
-        self._last_prediction_error: float = 0.0
+        self._last_prediction_error: Optional[float] = None
+        self._invalid_transition_count: int = 0
+        self._post_action_safe_mode: bool = False
         self._last_goal_pos: Optional[tuple] = None
         self._goal_switch_cooldown: int = 0
         self._relevant_facts: list = []
@@ -237,7 +241,10 @@ class CognitiveCycle:
                 "goals_reached": 0,
             }
 
-        errors = [m.prediction_error for m in self.metrics_history]
+        errors = [
+            float(m.prediction_error) for m in self.metrics_history
+            if m.prediction_error is not None and np.isfinite(m.prediction_error)
+        ]
         latencies = [m.latency_ms for m in self.metrics_history]
 
         return {
@@ -246,8 +253,9 @@ class CognitiveCycle:
             "median_latency_ms": float(np.median(latencies)),
             "p95_latency_ms": float(np.percentile(latencies, 95)),
             "total_violations": sum(m.violations_count for m in self.metrics_history),
-            "avg_prediction_error": float(np.mean(errors)),
-            "median_prediction_error": float(np.median(errors)),
+            "avg_prediction_error": float(np.mean(errors)) if errors else None,
+            "median_prediction_error": float(np.median(errors)) if errors else None,
+            "prediction_error_missing": len(self.metrics_history) - len(errors),
             "early_errors": [m.prediction_error for m in self.metrics_history[:10]],
             "late_errors": [m.prediction_error for m in self.metrics_history[-10:]],
             "goals_reached": sum(m.goal_reached for m in self.metrics_history),
@@ -273,12 +281,17 @@ class CognitiveCycle:
 
             # Phase B: Action selection + environment step
             t_action = time.perf_counter()
-            force_safe = self._rbta_skip_feedback or self._asi_stale_safe_mode
+            force_safe = (
+                self._rbta_skip_feedback
+                or self._asi_stale_safe_mode
+                or self._post_action_safe_mode
+            )
             if force_safe:
                 action = self._neutral_action()
                 self.last_candidate_scores = []
                 safe_reason = (
                     "asi_stale_safe" if self._asi_stale_safe_mode and not self._rbta_skip_feedback
+                    else "post_action_invalid_safe" if self._post_action_safe_mode
                     else "rbta_safe"
                 )
                 self.last_action_rationale = self._finalize_action_rationale({
@@ -294,6 +307,7 @@ class CognitiveCycle:
                     "task_lock": bool(self._task_lock),
                     "rbta_safe_mode": bool(self._rbta_skip_feedback),
                     "asi_stale_safe_mode": bool(self._asi_stale_safe_mode),
+                    "post_action_safe_mode": bool(self._post_action_safe_mode),
                     "selector_mode": (
                         "continuous_safe_mode" if self._is_continuous else "discrete_safe_mode"
                     ),
@@ -458,12 +472,23 @@ class CognitiveCycle:
         def _run_prediction_phase() -> None:
             t2 = time.perf_counter()
             if self.current_state is not None and self.interventions.enable_prediction:
-                predicted, confidence = self.engine.predict(
-                    self.current_state, horizon=1,
-                )
+                try:
+                    predicted, confidence = self.engine.predict(
+                        self.current_state, horizon=1,
+                    )
+                except ValueError as exc:
+                    _log(logger, "warning", "cycle.prediction.invalid_output", error=str(exc))
+                    metrics.failure_events.append("invalid_prediction_output")
+                    predicted = StateVector(
+                        values=self.current_state.values.copy(),
+                        precision=np.ones_like(self.current_state.precision) * 0.01,
+                        timestamp=float(self.cycle_count),
+                    )
+                    confidence = 0.0
                 if not np.all(np.isfinite(predicted.values)):
-                    _log(logger, "warning", "cycle.prediction.nan_detected",
+                    _log(logger, "warning", "cycle.prediction.invalid_output",
                          fallback="identity")
+                    metrics.failure_events.append("invalid_prediction_output")
                     predicted = StateVector(
                         values=self.current_state.values.copy(),
                         precision=np.ones_like(self.current_state.precision) * 0.01,
@@ -550,13 +575,16 @@ class CognitiveCycle:
             model_entropy = self._epistemic_entropy()
 
             if self.interventions.enable_mdim:
-                # NOTE: prediction_error is T-1 (last cycle's PEU).  MDIM runs in the
-                # regulation phase, which structurally precedes PEU (_run_learning_phase).
-                # D-172 changed from _last_prediction_error to metrics.prediction_error
-                # but both carry the same value — the timing gap is architectural and
-                # would require cycle-order restructuring to fix.
+                # MDIM runs before this cycle's PEU. Use the previous completed
+                # error, with an explicit zero initialization on the first cycle.
+                previous_prediction_error = (
+                    self._last_prediction_error
+                    if self._last_prediction_error is not None
+                    else 0.0
+                )
                 mdim_context = {
-                    "prediction_error": metrics.prediction_error,
+                    "prediction_error": previous_prediction_error,
+                    "prediction_error_available": self._last_prediction_error is not None,
                     "error_volatility": error_volatility,
                     "model_entropy": model_entropy,
                     "energy_cost": energy_cost,
@@ -650,6 +678,7 @@ class CognitiveCycle:
             self.last_action_rationale = copy.deepcopy(action_rationale)
 
         if learning_state is None:
+            self._mark_prediction_error_missing(metrics, "missing_learning_state")
             return
 
         # Build action vector for learning
@@ -659,32 +688,55 @@ class CognitiveCycle:
             action_vec = np.zeros(self.env.action_space_size, dtype=np.float32)
             action_vec[action] = 1.0
 
-        next_state = StateVector(
-            values=obs.astype(np.float32),
-            precision=np.ones(self.state_dim, dtype=np.float32),
-            timestamp=float(self.cycle_count),
-        )
+        next_state, invalid_reason = self._validated_transition_state(obs)
+        if next_state is None:
+            self._invalid_transition_count += 1
+            self._post_action_safe_mode = self._invalid_transition_count >= ASI_STALE_SAFE_THRESHOLD
+            self._mark_prediction_error_missing(metrics, invalid_reason or "invalid_observation")
+            metrics.failure_events.append("invalid_post_action_observation")
+            _log(
+                logger, "warning", "cycle.learning.invalid_post_action_observation",
+                reason=invalid_reason,
+                consecutive_failures=self._invalid_transition_count,
+                safe_mode=self._post_action_safe_mode,
+            )
+            return
+
+        self._invalid_transition_count = 0
+        self._post_action_safe_mode = False
 
         if effective_skip_feedback:
-            metrics.prediction_error = self._last_prediction_error
-            pe_scale = max(float(self.state_dim) * 0.01, 1.0)
-            peu_norm = float(metrics.prediction_error) / pe_scale
-            metrics.prediction_quality = float(np.clip(np.exp(-peu_norm), 0.01, 1.0))
-            metrics.display_confidence = float(min(
-                float(metrics.prediction_confidence or 0.0),
-                float(metrics.prediction_quality),
-            ))
-            self._last_prediction_error = metrics.prediction_error
+            self._mark_prediction_error_missing(metrics, "resource_feedback_skipped")
+            metrics.failure_events.append("prediction_feedback_skipped")
             return
 
         # Step 5-6: PEU — actual next_state vs prediction conditioned on action_vec
-        corrected_prediction, corrected_conf = self.gprime.predict(
-            learning_state, action_vec
-        )
+        try:
+            corrected_prediction, corrected_conf = self.gprime.predict(
+                learning_state, action_vec
+            )
+        except (TypeError, ValueError) as exc:
+            self._mark_prediction_error_missing(metrics, "invalid_prediction_output")
+            metrics.failure_events.append("invalid_prediction_output")
+            _log(logger, "warning", "cycle.learning.invalid_prediction_output", error=str(exc))
+            return
         t3 = time.perf_counter()
-        error = self.peu.compute_precision_weighted(
-            next_state, corrected_prediction, next_state.precision
-        )
+        try:
+            error = self.peu.compute_precision_weighted(
+                next_state, corrected_prediction, next_state.precision
+            )
+        except (TypeError, ValueError, FloatingPointError) as exc:
+            self._mark_prediction_error_missing(metrics, "invalid_prediction_error")
+            metrics.failure_events.append("invalid_prediction_error")
+            _log(logger, "warning", "cycle.learning.invalid_prediction_error", error=str(exc))
+            return
+        if not np.isfinite(error):
+            self._mark_prediction_error_missing(metrics, "nonfinite_prediction_error")
+            metrics.failure_events.append("invalid_prediction_error")
+            _log(logger, "warning", "cycle.learning.invalid_prediction_error", error=error)
+            return
+        metrics.prediction_error_status = "measured"
+        metrics.prediction_error_reason = None
         metrics.prediction_error = error
         if corrected_conf > metrics.prediction_confidence:
             metrics.prediction_confidence = corrected_conf
@@ -703,14 +755,48 @@ class CognitiveCycle:
         t_glearn = time.perf_counter()
         if self.interventions.enable_gprime_learn:
             if not self._should_skip_gprime_learn(metrics):
-                self.gprime.learn(
-                    learning_state, action_vec, next_state,
-                    error=metrics.prediction_error,
-                )
+                try:
+                    self.gprime.learn(
+                        learning_state, action_vec, next_state,
+                        error=metrics.prediction_error,
+                    )
+                except (TypeError, ValueError, FloatingPointError) as exc:
+                    self._mark_prediction_error_missing(metrics, "model_update_rejected")
+                    metrics.failure_events.append("invalid_learning_update")
+                    _log(logger, "warning", "cycle.learning.update_rejected", error=str(exc))
+                    return
                 self._update_phi_from_gradient()
         metrics.module_timings["gprime_learn"] = (time.perf_counter() - t_glearn) * 1000
 
         self._last_prediction_error = metrics.prediction_error
+
+    def _mark_prediction_error_missing(self, metrics: CycleMetrics, reason: str) -> None:
+        metrics.prediction_error = None
+        metrics.prediction_error_status = "missing"
+        metrics.prediction_error_reason = reason
+
+    def _validated_transition_state(
+        self, obs: np.ndarray,
+    ) -> tuple[StateVector | None, str | None]:
+        try:
+            raw = np.asarray(obs)
+        except (TypeError, ValueError):
+            return None, "unconvertible_observation"
+        if raw.shape != (self.state_dim,):
+            return None, "unexpected_observation_shape"
+        try:
+            if not np.all(np.isfinite(raw)):
+                return None, "nonfinite_observation"
+            values = np.asarray(raw, dtype=np.float32).copy()
+        except (TypeError, ValueError, OverflowError):
+            return None, "observation_conversion_failed"
+        if not np.all(np.isfinite(values)):
+            return None, "float32_overflow"
+        return StateVector(
+            values=values,
+            precision=np.ones(self.state_dim, dtype=np.float32),
+            timestamp=float(self.cycle_count),
+        ), None
 
     def _should_skip_gprime_learn(self, metrics: CycleMetrics) -> bool:
         """Throttle replay-only G' learning once the model is in steady state."""
@@ -2210,7 +2296,9 @@ class CognitiveCycle:
             state_dim: Override state dimensionality (default: auto from env).
             use_continuous: Retained for compatibility; the MLP supports both spaces.
             use_mlp: Must be True; the graph world model is archived.
-            obstacles: Wall positions. If None, the grid has no walls.
+            obstacles: Wall positions. ``None`` preserves GridWorld's default
+                maze generation when ``maze=True``; ``[]`` explicitly requests
+                an empty obstacle set.
             partial_obs_radius: If set, walls are remembered within a square
                 radius and the goal becomes known within Manhattan distance;
                 the local 3x3 view remains visible. None means full observability.
@@ -2221,7 +2309,7 @@ class CognitiveCycle:
         """
         env = GridWorld(
             size=size,
-            obstacles=obstacles if obstacles is not None else [],
+            obstacles=obstacles,
             seed=seed,
             action_slip=action_slip,
             maze=maze,

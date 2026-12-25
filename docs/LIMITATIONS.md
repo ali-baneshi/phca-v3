@@ -38,16 +38,26 @@ Status: current known limits; checked against the working tree on 2026-12-09.
 - Focused tests cover an unreachable GridWorld goal, one non-finite sensor
   reading, and a short large-grid run; they do not establish robustness across
   all failure modes.
-- In MDIM-enabled library cycles, the drive context reads the newly initialized
-  cycle metric's zero prediction error before the current error is computed,
-  rather than the previous cycle's error. The CLI grid disables MDIM.
-- `CognitiveCycle.build_for_env(maze=True)` supplies an empty obstacle list when
-  no obstacles are specified, preventing `GridWorld` from generating the maze.
-- `ResourceBounds` accepts NaN values. In `RBTAEnforcer`, a non-finite runtime
-  or memory reading skips the remaining checks for that module; such readings
-  can leave no violations and result in `CONTINUE`.
-- `GoalVector(drive_id=1).drive_name` returns `unknown_drive_1` instead of the
-  corresponding drive name. Direct library interfaces remain experimental.
+- Invalid post-action observations are rejected before prediction-error
+  calculation, replay insertion, or predictor updates. Their prediction-error
+  metric is explicitly missing with a reason; three consecutive invalid
+  transitions enable a neutral-action safe mode until a valid transition
+  recovers the cycle.
+- Invalid direct world-model inputs and non-finite model outputs raise an
+  explicit error. Gradient updates are checked before commit so a rejected
+  update cannot leave parameters or optimizer state partially changed.
+- `ResourceBounds` requires finite active thresholds. `None` disables an
+  optional check. Missing measurements are omitted; explicit `None`, NaN,
+  infinity, and other non-numeric active measurements create finite,
+  fail-closed RBTA violations and continue checking independent resources.
+- In MDIM-enabled library cycles, regulation uses the previous completed
+  prediction error, with an explicit zero initialization on the first cycle.
+  The CLI grid disables MDIM.
+- `CognitiveCycle.build_for_env(maze=True)` preserves `None` so GridWorld can
+  generate its deterministic maze. An explicit empty obstacle list still
+  requests an open grid.
+- `GoalVector(drive_id=1).drive_name` maps to the corresponding supported drive
+  name; unknown identifiers retain an explicit `unknown_drive_<id>` label.
 - `--out` replaces the named file, and parent directories must already exist.
   Runs are local experiments with no authentication, isolation, deployment
   service, or real-time guarantee. Direct library interfaces beyond the CLI

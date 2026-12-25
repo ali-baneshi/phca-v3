@@ -121,62 +121,71 @@ class RBTAEnforcer:
         limit = asi_failure_limit if asi_failure_limit is not None else self._asi_failure_limit
 
         for module_id, bounds in self._bounds.items():
-            # Check time bound: runtime > B_time → violation
-            runtime = runtime_log.get(module_id, 0.0)
-            # G7: NaN gate — skip NaN values that would bypass detection
-            if not np.isfinite(runtime):
-                _log(logger, "warning", "rbta.nan_log_value",
-                     module=module_id, bound="TIME", value=runtime)
-                continue
-            if not warmup and not self.timing_independent and runtime > bounds.B_time:
-                violations.append(ConstraintViolation(
-                    module_id=module_id,
-                    bound_type=BoundType.TIME.value,
-                    measured=runtime,
-                    allowed=bounds.B_time,
-                ))
+            # Missing keys are intentionally omitted measurements. Explicit None,
+            # non-numeric values, NaN, and infinities are invalid active readings.
+            if (
+                bounds.B_time is not None
+                and not warmup
+                and not self.timing_independent
+                and module_id in runtime_log
+            ):
+                runtime = runtime_log[module_id]
+                if not self._is_finite_scalar(runtime):
+                    violations.append(self._invalid_measurement_violation(
+                        module_id, BoundType.TIME.value, bounds.B_time,
+                    ))
+                elif runtime > bounds.B_time:
+                    violations.append(ConstraintViolation(
+                        module_id=module_id,
+                        bound_type=BoundType.TIME.value,
+                        measured=float(runtime),
+                        allowed=bounds.B_time,
+                    ))
 
-            # Check memory bound: memory > B_mem → violation
-            memory = memory_log.get(module_id, 0.0)
-            if not np.isfinite(memory):
-                _log(logger, "warning", "rbta.nan_log_value",
-                     module=module_id, bound="MEM", value=memory)
-                continue
-            if memory > bounds.B_mem:
-                violations.append(ConstraintViolation(
-                    module_id=module_id,
-                    bound_type=BoundType.MEMORY.value,
-                    measured=memory,
-                    allowed=bounds.B_mem,
-                ))
+            if bounds.B_mem is not None and module_id in memory_log:
+                memory = memory_log[module_id]
+                if not self._is_finite_scalar(memory):
+                    violations.append(self._invalid_measurement_violation(
+                        module_id, BoundType.MEMORY.value, bounds.B_mem,
+                    ))
+                elif memory > bounds.B_mem:
+                    violations.append(ConstraintViolation(
+                        module_id=module_id,
+                        bound_type=BoundType.MEMORY.value,
+                        measured=float(memory),
+                        allowed=bounds.B_mem,
+                    ))
 
-            # Check energy bound: energy > B_energy → violation
-            energy = energy_log.get(module_id, 0.0)
-            if not np.isfinite(energy):
-                _log(logger, "warning", "rbta.nan_log_value",
-                     module=module_id, bound="ENERGY", value=energy)
-                continue
-            if (not warmup and (not self.timing_independent or module_id == "G'")
-                    and energy > bounds.B_energy):
-                violations.append(ConstraintViolation(
-                    module_id=module_id,
-                    bound_type=BoundType.ENERGY.value,
-                    measured=energy,
-                    allowed=bounds.B_energy,
-                ))
+            energy_active = (
+                bounds.B_energy is not None
+                and not warmup
+                and (not self.timing_independent or module_id == "G'")
+            )
+            if energy_active and module_id in energy_log:
+                energy = energy_log[module_id]
+                if not self._is_finite_scalar(energy):
+                    violations.append(self._invalid_measurement_violation(
+                        module_id, BoundType.ENERGY.value, bounds.B_energy,
+                    ))
+                elif energy > bounds.B_energy:
+                    violations.append(ConstraintViolation(
+                        module_id=module_id,
+                        bound_type=BoundType.ENERGY.value,
+                        measured=float(energy),
+                        allowed=bounds.B_energy,
+                    ))
 
-            # Check entropy floor (A3: Incomplete Knowledge): H < entropy_floor → violation
-            entropy = belief_entropies.get(module_id, None)
-            if entropy is not None:
-                if not np.isfinite(entropy):
-                    _log(logger, "warning", "rbta.nan_log_value",
-                         module=module_id, bound="ENTROPY", value=entropy)
-                    continue
-                if entropy < bounds.entropy_floor:
+            if bounds.entropy_floor is not None and module_id in belief_entropies:
+                entropy = belief_entropies[module_id]
+                if not self._is_finite_scalar(entropy):
+                    violations.append(self._invalid_measurement_violation(
+                        module_id, BoundType.ENTROPY_FLOOR.value, bounds.entropy_floor,
+                    ))
+                elif entropy < bounds.entropy_floor:
                     violations.append(ConstraintViolation(
                         module_id=module_id,
                         bound_type=BoundType.ENTROPY_FLOOR.value,
-                        measured=entropy,
+                        measured=float(entropy),
                         allowed=bounds.entropy_floor,
                     ))
 
@@ -198,6 +207,25 @@ class RBTAEnforcer:
         # Determine action based on violation severity
         action = self._classify_action(violations)
         return (violations, action)
+
+    @staticmethod
+    def _is_finite_scalar(value: Any) -> bool:
+        try:
+            return bool(np.isfinite(float(value)))
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+    @staticmethod
+    def _invalid_measurement_violation(
+        module_id: str, bound_type: str, allowed: Optional[float],
+    ) -> ConstraintViolation:
+        return ConstraintViolation(
+            module_id=module_id,
+            bound_type=bound_type,
+            measured=None,
+            allowed=allowed,
+            reason="invalid_measurement",
+        )
 
     # ── Internal Methods ─────────────────────────────────────
 
@@ -419,8 +447,8 @@ class RBTAEnforcer:
         out: Dict[str, Any] = {}
         for module_id, b in self._bounds.items():
             out[module_id] = {
-                "time": float(getattr(b, "B_time", 0.0)),
-                "mem": float(getattr(b, "B_mem", 0.0)),
-                "energy": float(getattr(b, "B_energy", 0.0)),
+                "time": getattr(b, "B_time", None),
+                "mem": getattr(b, "B_mem", None),
+                "energy": getattr(b, "B_energy", None),
             }
         return out

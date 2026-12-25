@@ -53,7 +53,21 @@ class PredictionErrorUnit:
                 f"precision shape {precision.shape} != values shape "
                 f"{observed.values.shape}"
             )
+        if predicted.values.shape != observed.values.shape:
+            raise ValueError(
+                f"predicted shape {predicted.values.shape} != values shape "
+                f"{observed.values.shape}"
+            )
+        if not (
+            np.all(np.isfinite(observed.values))
+            and np.all(np.isfinite(predicted.values))
+            and np.all(np.isfinite(precision))
+        ):
+            raise ValueError("prediction-error inputs must be finite")
         diff = observed.values - predicted.values
-        return float(np.sum(precision * diff ** 2))
+        error = float(np.sum(precision * diff ** 2))
+        if not np.isfinite(error):
+            raise ValueError("prediction error is non-finite")
+        return error
 
 

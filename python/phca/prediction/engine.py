@@ -72,6 +72,12 @@ class PredictionEngine:
             next_state, step_confidence = self.gprime.predict(
                 current_state, self.last_action
             )
+            if next_state.values.shape != current_state.values.shape:
+                raise ValueError("prediction output has an unexpected shape")
+            if not np.all(np.isfinite(next_state.values)):
+                raise ValueError("prediction output contains non-finite values")
+            if not np.isfinite(float(step_confidence)):
+                raise ValueError("prediction confidence is non-finite")
             current_state = next_state
 
         # Confidence decays with horizon (1/h heuristic)

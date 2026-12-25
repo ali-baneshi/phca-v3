@@ -15,6 +15,13 @@ numbers live in [measurements](MEASUREMENTS.md).
   postflight resource checks use it, and replacing it with constants would
   change resource behavior without an established equivalence. Its small size
   is not by itself a reason to remove it.
+- Invalid post-action transitions are rejected before PEU, replay, and model
+  learning. Their prediction error is represented as missing with a reason;
+  repeated invalid transitions trigger a neutral-action safe mode. No NaN
+  imputation is performed.
+- Resource enforcement fails closed for explicit invalid active measurements.
+  Omitted dictionary keys remain omitted measurements, `None` bounds disable a
+  check, and independent resource checks continue after an invalid reading.
 
 ## 2026-12-02: explicit tie policy for the prediction-scored selector
 
