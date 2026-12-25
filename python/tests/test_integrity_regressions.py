@@ -5,9 +5,10 @@ import copy
 import numpy as np
 import pytest
 
-from phca.config import DriveID, GoalVector, ResourceBounds
+from phca.config import DriveID, GoalVector, ResourceBounds, StateVector
 from phca.core.cycle import CognitiveCycle
 from phca.regulation.rbta_enforcer import EnforcerAction, RBTAEnforcer
+from phca.prediction.error_unit import PredictionErrorUnit
 
 
 def _cycle(seed: int = 0) -> CognitiveCycle:
@@ -171,6 +172,158 @@ def test_invalid_post_action_shape_skips_learning(monkeypatch: pytest.MonkeyPatc
     assert metrics.prediction_error_status == "missing"
     assert "invalid_post_action_observation" in metrics.failure_events
     assert len(cycle.gprime._replay_buffer) == 0
+
+
+def test_invalid_post_action_overflow_is_rejected_before_float32_learning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cycle = _cycle()
+    original_step = cycle.env.step
+
+    def overflow(action):
+        obs, reward, terminal, info = original_step(action)
+        return obs.astype(np.float64) + 1e40, reward, terminal, info
+
+    monkeypatch.setattr(cycle.env, "step", overflow)
+    metrics = cycle.step()
+    assert metrics.prediction_error is None
+    assert metrics.prediction_error_reason == "float32_overflow"
+    assert len(cycle.gprime._replay_buffer) == 0
+
+
+def test_entirely_invalid_and_multiple_nonfinite_observations_are_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cycle = _cycle()
+    original_step = cycle.env.step
+    calls = 0
+
+    def invalid_observation(action):
+        nonlocal calls
+        calls += 1
+        obs, reward, terminal, info = original_step(action)
+        obs = obs.astype(np.float64, copy=True)
+        if calls == 1:
+            obs[:] = np.nan
+        else:
+            obs[0] = np.nan
+            obs[1] = np.inf
+        return obs, reward, terminal, info
+
+    monkeypatch.setattr(cycle.env, "step", invalid_observation)
+    first = cycle.step()
+    second = cycle.step()
+    assert first.prediction_error_reason == "nonfinite_observation"
+    assert second.prediction_error_reason == "nonfinite_observation"
+    assert len(cycle.gprime._replay_buffer) == 0
+
+
+def test_repeated_invalid_transitions_enter_and_recover_safe_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cycle = _cycle()
+    original_step = cycle.env.step
+    calls = 0
+
+    def three_invalid_then_valid(action):
+        nonlocal calls
+        calls += 1
+        obs, reward, terminal, info = original_step(action)
+        if calls <= 3:
+            obs = obs.astype(np.float64, copy=True)
+            obs[0] = np.nan
+        return obs, reward, terminal, info
+
+    monkeypatch.setattr(cycle.env, "step", three_invalid_then_valid)
+    invalid_metrics = [cycle.step() for _ in range(3)]
+    assert all(item.prediction_error is None for item in invalid_metrics)
+    assert cycle._post_action_safe_mode is True
+    recovered = cycle.step()
+    assert recovered.prediction_error is not None
+    assert recovered.prediction_error_status == "measured"
+    assert cycle._post_action_safe_mode is False
+    assert cycle._invalid_transition_count == 0
+
+
+def test_invalid_transition_with_learning_disabled_stays_missing_and_unlearned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from phca.evaluation.interventions import InterventionConfig
+
+    cycle = CognitiveCycle.build_for_env(
+        size=5, seed=0,
+        interventions=InterventionConfig(enable_gprime_learn=False),
+    )
+    cycle.rbta.timing_independent = True
+    original_step = cycle.env.step
+
+    def invalid(action):
+        obs, reward, terminal, info = original_step(action)
+        obs = obs.copy()
+        obs[0] = np.inf
+        return obs, reward, terminal, info
+
+    monkeypatch.setattr(cycle.env, "step", invalid)
+    metrics = cycle.step()
+    assert metrics.prediction_error is None
+    assert metrics.prediction_error_reason == "nonfinite_observation"
+    assert len(cycle.gprime._replay_buffer) == 0
+
+
+def test_invalid_transition_after_replay_accumulation_preserves_model_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cycle = _cycle()
+    cycle.step()
+    replay_before = len(cycle.gprime._replay_buffer)
+    weights_before = cycle.gprime.w1.copy()
+    original_step = cycle.env.step
+
+    def invalid(action):
+        obs, reward, terminal, info = original_step(action)
+        obs = obs.copy()
+        obs[0] = -np.inf
+        return obs, reward, terminal, info
+
+    monkeypatch.setattr(cycle.env, "step", invalid)
+    metrics = cycle.step()
+    assert metrics.prediction_error is None
+    assert len(cycle.gprime._replay_buffer) == replay_before
+    np.testing.assert_array_equal(cycle.gprime.w1, weights_before)
+
+
+def test_direct_model_boundaries_reject_invalid_action_target_and_overflow() -> None:
+    cycle = _cycle()
+    cycle.step()
+    state = cycle.current_state
+    assert state is not None
+    action = np.zeros(cycle.env.action_space_size, dtype=np.float32)
+    target = StateVector(
+        values=np.full(cycle.state_dim, np.nan, dtype=np.float32),
+        precision=np.ones(cycle.state_dim, dtype=np.float32),
+    )
+    replay_before = len(cycle.gprime._replay_buffer)
+    with pytest.raises(ValueError, match="target contains non-finite"):
+        cycle.gprime.learn(state, action, target, error=1.0)
+    with pytest.raises(ValueError, match="action has an unexpected shape"):
+        cycle.gprime.predict(state, np.zeros(1, dtype=np.float32))
+    overflow_state = StateVector(
+        values=np.full(cycle.state_dim, 1e40, dtype=np.float64),
+        precision=np.ones(cycle.state_dim, dtype=np.float32),
+    )
+    with pytest.raises(ValueError, match="input contains non-finite"):
+        cycle.gprime.predict(overflow_state, action)
+    assert len(cycle.gprime._replay_buffer) == replay_before
+
+
+def test_prediction_error_unit_rejects_invalid_inputs() -> None:
+    peu = PredictionErrorUnit()
+    values = np.zeros(3, dtype=np.float32)
+    state = StateVector(values=values, precision=np.ones(3, dtype=np.float32))
+    invalid = StateVector(values=np.array([np.nan, 0.0, 0.0], dtype=np.float32),
+                          precision=np.ones(3, dtype=np.float32))
+    with pytest.raises(ValueError, match="inputs must be finite"):
+        peu.compute_precision_weighted(invalid, state, state.precision)
 
 
 def test_invalid_prediction_output_is_rejected_at_model_boundary() -> None:

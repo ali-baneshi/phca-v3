@@ -455,8 +455,9 @@ class WorldModelMLP:
         try:
             if not np.all(np.isfinite(values)) or not np.all(np.isfinite(precision)):
                 raise ValueError("world-model state contains non-finite values")
-            state_values = np.asarray(values, dtype=np.float32)
-            action_values = np.asarray(action, dtype=np.float32)
+            with np.errstate(over="ignore", invalid="ignore"):
+                state_values = np.asarray(values, dtype=np.float32)
+                action_values = np.asarray(action, dtype=np.float32)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("world-model input is not a finite numeric array") from exc
         if action_values.shape != (self.action_dim,):

@@ -793,7 +793,8 @@ class CognitiveCycle:
         try:
             if not np.all(np.isfinite(raw)):
                 return None, "nonfinite_observation"
-            values = np.asarray(raw, dtype=np.float32).copy()
+            with np.errstate(over="ignore", invalid="ignore"):
+                values = np.asarray(raw, dtype=np.float32).copy()
         except (TypeError, ValueError, OverflowError):
             return None, "observation_conversion_failed"
         if not np.all(np.isfinite(values)):
