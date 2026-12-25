@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("gymnasium")
+pytest.importorskip("mujoco")
 
 from phca.core.cycle import CognitiveCycle
 

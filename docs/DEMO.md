@@ -53,8 +53,8 @@ store and consolidation replay are archived. This also changes learning
 relative to earlier runs. A selector can fail every attempt, and averages over
 successful arrivals are then absent.
 
-Results use schema `phca.result.v4`; `replay` reprints stored summaries rather
-than executing a trajectory. It also accepts historical v1–v3 files and labels
+New results use schema `phca.result.v5`; `replay` reprints stored summaries rather
+than executing a trajectory. It also accepts historical v1–v4 files and labels
 v1's older goal-event semantics. Invalid sessions exit with a usage error.
 The JSON `timing` fields are measured and vary between runs.
 

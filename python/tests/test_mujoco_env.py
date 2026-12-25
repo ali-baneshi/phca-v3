@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("gymnasium")
+pytest.importorskip("mujoco")
 
 from phca.environments.mujoco_env import MuJoCoSimpleEnv
 

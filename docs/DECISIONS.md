@@ -56,8 +56,9 @@ permutations from the run seed and independent stream identifiers. The
 `--model-input scrambled` control affects candidate scoring only; the legacy
 library `prediction_mode="scramble"` retains its pre-action behavior.
 `--learning off` freezes model weight updates, including internal replay,
-while leaving prediction and error calculation active. The
-result schema is v4 and replay still accepts v1–v3.
+while leaving prediction and error calculation active. Persisted results now
+use schema v5 and replay accepts v1–v5; historical v4 artifacts remain
+readable and unchanged.
 
 Pendulum needs Gymnasium but not MuJoCo, so `.[continuous]` installs its
 dependency. Explicit grid-only options are rejected for Pendulum rather than

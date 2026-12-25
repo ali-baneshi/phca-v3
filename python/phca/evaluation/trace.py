@@ -15,7 +15,9 @@ class CycleTraceRecord:
     cycle_id: int
     action: int
     reward: float = 0.0
-    prediction_error: float = 0.0
+    prediction_error: Optional[float] = None
+    prediction_error_status: str = "missing"
+    prediction_error_reason: Optional[str] = None
     prediction_confidence: float = 0.0
     goal_drive: int = 1
     goal_switched: bool = False
@@ -50,7 +52,9 @@ class TraceCollector:
         cycle_id: int,
         action: int,
         reward: float,
-        prediction_error: float,
+        prediction_error: Optional[float],
+        prediction_error_status: str = "missing",
+        prediction_error_reason: Optional[str] = None,
         prediction_confidence: float,
         goal_drive: int,
         rbta_action: str,
@@ -74,6 +78,8 @@ class TraceCollector:
             action=action,
             reward=reward,
             prediction_error=prediction_error,
+            prediction_error_status=prediction_error_status,
+            prediction_error_reason=prediction_error_reason,
             prediction_confidence=prediction_confidence,
             goal_drive=goal_drive,
             goal_switched=goal_switched,

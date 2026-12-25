@@ -30,8 +30,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from phca.core.cycle import CognitiveCycle
 from phca.evaluation.interventions import TIE_POLICIES, InterventionConfig
 
-SCHEMA = "phca.result.v4"
-ACCEPTED_SCHEMAS = ("phca.result.v1", "phca.result.v2", "phca.result.v3", SCHEMA)
+SCHEMA = "phca.result.v5"
+ACCEPTED_SCHEMAS = (
+    "phca.result.v1", "phca.result.v2", "phca.result.v3", "phca.result.v4", SCHEMA,
+)
 GRID_SIZES = (5, 10, 20)
 SELECTORS = ("geometry", "learned", "random")
 MODEL_INPUTS = ("normal", "scrambled")
@@ -61,10 +63,14 @@ class MissingDependency(UsageError):
 
 def _interventions(
     selector: str, tie_policy: str, model_input: str, learning: str = "on",
+    frontier_fallback: bool = False,
 ) -> InterventionConfig:
     candidate_mode = "scramble" if model_input == "scrambled" else "normal"
-    common = {"candidate_prediction_mode": candidate_mode,
-              "enable_gprime_learn": learning == "on"}
+    common = {
+        "candidate_prediction_mode": candidate_mode,
+        "enable_gprime_learn": learning == "on",
+        "frontier_fallback": bool(frontier_fallback and selector == "learned"),
+    }
     if selector == "geometry":
         return InterventionConfig(tie_policy=tie_policy, **common)
     if selector == "random":
@@ -85,8 +91,11 @@ def _build(
     model_input: str = "normal",
     partial_obs_radius: Optional[int] = None,
     learning: str = "on",
+    frontier_fallback: bool = False,
 ) -> CognitiveCycle:
-    interventions = _interventions(selector, tie_policy, model_input, learning)
+    interventions = _interventions(
+        selector, tie_policy, model_input, learning, frontier_fallback,
+    )
     if env == "grid":
         interventions.enable_mdim = False
         cycle = CognitiveCycle.build_for_env(
@@ -118,21 +127,58 @@ def _run_cycles(
     model_input: str = "normal",
     partial_obs_radius: Optional[int] = None,
     learning: str = "on",
+    frontier_fallback: bool = False,
 ) -> Tuple[CognitiveCycle, List[Any], List[int], List[Dict[str, Any]]]:
-    cycle = _build(env, size, seed, selector, tie_policy, model_input, partial_obs_radius, learning)
+    def goal_known(environment: Any) -> bool:
+        getter = getattr(environment, "get_goal_position", None)
+        if callable(getter):
+            return getter() is not None
+        return getattr(environment, "goal_pos", None) is not None
+
+    cycle = _build(
+        env, size, seed, selector, tie_policy, model_input,
+        partial_obs_radius, learning, frontier_fallback,
+    )
     history: List[Any] = []
     latencies: List[int] = []
     attempts: List[Dict[str, Any]] = []
     attempt_start = 1
     arrival: Optional[int] = None
     goal = getattr(cycle.env, "goal_pos", None)
+    attempt_goal_known = goal_known(cycle.env)
+    attempt_goal_discovery: Optional[int] = None
+    attempt_position_changes = 0
+    attempt_neutral_actions = 0
+    attempt_prediction_scored_before_arrival = 0
+    attempt_fallback_reasons: Dict[str, int] = {}
     for index in range(1, cycles + 1):
+        before_pos = getattr(cycle.env, "agent_pos", None)
+        goal_known_before = goal_known(cycle.env)
         metrics = cycle.step()
         rationale = cycle.last_action_rationale
         metrics.selector_mode = str(rationale.get("selector_mode") or "unknown")
         tie = (rationale.get("score_components") or {}).get("tie_break") or {}
         metrics.tie_resolved = int(tie.get("tied_count", 0)) > 1
         metrics.goal_events = 0
+        after_pos = getattr(cycle.env, "agent_pos", None)
+        metrics.position_changed = before_pos is not None and after_pos != before_pos
+        metrics.goal_known = goal_known(cycle.env)
+        metrics.first_goal_discovery = bool(not goal_known_before and metrics.goal_known)
+        if metrics.position_changed:
+            attempt_position_changes += 1
+        if getattr(metrics, "action_name", "") in ("STAY", "continuous_safe_mode"):
+            attempt_neutral_actions += 1
+        if metrics.selector_mode == "prediction_scored" and arrival is None:
+            attempt_prediction_scored_before_arrival += 1
+        fallback = rationale.get("fallback") or rationale.get("decision_reason")
+        if fallback and metrics.selector_mode in {
+            "rbta_limited_fallback", "frontier_fallback", "geometry_frontier",
+            "discrete_safe_mode", "continuous_safe_mode",
+        }:
+            key = str(fallback)
+            attempt_fallback_reasons[key] = attempt_fallback_reasons.get(key, 0) + 1
+        if attempt_goal_discovery is None and metrics.first_goal_discovery:
+            attempt_goal_discovery = index - attempt_start + 1
         if metrics.goal_reached and arrival is None:
             metrics.goal_events = 1
             arrival = index - attempt_start + 1
@@ -145,11 +191,24 @@ def _run_cycles(
                 "cycles": index - attempt_start + 1,
                 "status": "success" if arrival is not None else "timeout" if complete else "censored",
                 "arrival_cycle": arrival,
+                "goal_known_at_attempt_start": attempt_goal_known,
+                "goal_discovery_cycle": attempt_goal_discovery,
+                "position_changes": attempt_position_changes,
+                "stationary": attempt_position_changes == 0,
+                "neutral_actions": attempt_neutral_actions,
+                "prediction_scored_before_arrival": attempt_prediction_scored_before_arrival,
+                "fallback_reasons": dict(sorted(attempt_fallback_reasons.items())),
             })
             if complete and index < cycles and hasattr(cycle.env, "relocate_goal"):
                 cycle.env.reset()
                 cycle.env.relocate_goal()
                 goal = cycle.env.goal_pos
+                attempt_goal_known = goal_known(cycle.env)
+                attempt_goal_discovery = None
+                attempt_position_changes = 0
+                attempt_neutral_actions = 0
+                attempt_prediction_scored_before_arrival = 0
+                attempt_fallback_reasons = {}
             attempt_start = index + 1
             arrival = None
     return cycle, history, latencies, attempts
@@ -173,7 +232,10 @@ def _summarize(
         actions[name] = actions.get(name, 0) + 1
         modes[m.selector_mode] = modes.get(m.selector_mode, 0) + 1
 
-    errors = [float(m.prediction_error) for m in history]
+    errors = [
+        float(m.prediction_error) for m in history
+        if m.prediction_error is not None and math.isfinite(float(m.prediction_error))
+    ]
     window = min(10, max(1, len(errors) // 3))
     first_goal = next((i + 1 for i, m in enumerate(history) if m.goal_events), None)
     statuses = [attempt["status"] for attempt in attempts]
@@ -194,8 +256,26 @@ def _summarize(
         "successes": statuses.count("success"),
         "timeouts": statuses.count("timeout"),
         "censored": statuses.count("censored"),
-        "prediction_error_early": round(statistics.fmean(errors[:window]), 6),
-        "prediction_error_late": round(statistics.fmean(errors[-window:]), 6),
+        "prediction_error_early": round(statistics.fmean(errors[:window]), 6) if errors else None,
+        "prediction_error_late": round(statistics.fmean(errors[-window:]), 6) if errors else None,
+        "prediction_error_missing": len(history) - len(errors),
+        "prediction_error_missing_reasons": dict(sorted(
+            (str(reason), sum(1 for m in history if getattr(m, "prediction_error_reason", None) == reason))
+            for reason in {
+                getattr(m, "prediction_error_reason", None) for m in history
+                if getattr(m, "prediction_error_reason", None) is not None
+            }
+        )),
+        "position_changes": sum(bool(getattr(m, "position_changed", False)) for m in history),
+        "stationary_cycles": sum(not bool(getattr(m, "position_changed", False)) for m in history),
+        "neutral_actions": sum(
+            m.action_name == "STAY" or m.selector_mode in {"discrete_safe_mode", "emergency_stop"}
+            for m in history
+        ),
+        "prediction_scored_decisions_before_first_arrival": sum(
+            m.selector_mode == "prediction_scored" and not bool(getattr(m, "goal_events", 0))
+            for m in history
+        ),
     }
 
 
@@ -289,10 +369,13 @@ def _print_run(result: Dict[str, Any]) -> None:
         lat = s["goal_latencies"]
         print(f"  arrival           mean {statistics.fmean(lat):.1f} cycles among successes, "
               f"{lat[:8]}")
-    print(
-        f"  prediction error  {s['prediction_error_early']:.3f} -> "
-        f"{s['prediction_error_late']:.3f} (early -> late)"
+    early = s.get("prediction_error_early")
+    late = s.get("prediction_error_late")
+    error_text = (
+        f"{early:.3f} -> {late:.3f} (early -> late)"
+        if early is not None and late is not None else "unavailable"
     )
+    print(f"  prediction error  {error_text}; missing {s.get('prediction_error_missing', 0)}")
     by_type = s.get("violations_by_type")
     detail = f" ({_format_counts(by_type)})" if by_type is not None else ""
     print(
@@ -321,7 +404,7 @@ def _print_bench(result: Dict[str, Any]) -> None:
             f"{row['goal_events']:>5} "
             f"{(f'{mean:.1f}' if mean is not None else '-'):>12} "
             f"{(str(first) if first is not None else '-'):>10} "
-            f"{row['prediction_error_late']:>8.3f}"
+            f"{(f'{row['prediction_error_late']:.3f}' if row['prediction_error_late'] is not None else '-'):>8}"
         )
     print()
     for agg in result["aggregate"]:
@@ -413,17 +496,20 @@ def cmd_run(args: argparse.Namespace) -> int:
     _validate_seeds([args.seed])
     if args.env == "pendulum":
         grid_options = ("size", "selector", "tie_policy", "model_input",
-                        "partial_obs_radius", "relocate_goal_every")
-        if any(getattr(args, option) is not None for option in grid_options):
+                        "partial_obs_radius", "relocate_goal_every", "frontier_fallback")
+        if any(
+            getattr(args, option) not in (None, False) for option in grid_options
+        ):
             raise UsageError(
-                "--size, --selector, --tie-policy, --model-input, --partial-obs-radius "
-                "and --relocate-goal-every apply to --env grid only"
+                "--size, --selector, --tie-policy, --model-input, --partial-obs-radius, "
+                "--relocate-goal-every and --frontier-fallback apply to --env grid only"
             )
     _grid_defaults(args)
     _, history, latencies, attempts = _run_cycles(
         args.env, args.size, args.seed, args.selector,
         args.cycles, args.relocate_goal_every,
         args.tie_policy, args.model_input, args.partial_obs_radius, args.learning,
+        args.frontier_fallback,
     )
     if args.env == "pendulum":
         config: Dict[str, Any] = {
@@ -448,6 +534,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "resource_policy": RESOURCE_POLICY,
             "cycles": args.cycles,
             "relocate_goal_every": args.relocate_goal_every,
+            "frontier_fallback": bool(args.frontier_fallback),
         }
     result = {
         "schema": SCHEMA,
@@ -481,7 +568,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
                 _, history, latencies, attempts = _run_cycles(
                     "grid", size, seed, selector, args.cycles,
                     args.relocate_goal_every, args.tie_policy, args.model_input,
-                    args.partial_obs_radius, args.learning,
+                    args.partial_obs_radius, args.learning, args.frontier_fallback,
                 )
                 summary = _summarize(history, latencies, attempts)
                 rows.append({
@@ -507,6 +594,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
                     "tied_score_cycles": summary["tied_score_cycles"],
                     "violations_total": summary["violations_total"],
                     "violations_by_type": summary["violations_by_type"],
+                    "prediction_error_missing": summary["prediction_error_missing"],
+                    "prediction_error_missing_reasons": summary["prediction_error_missing_reasons"],
+                    "position_changes": summary["position_changes"],
+                    "stationary_cycles": summary["stationary_cycles"],
+                    "neutral_actions": summary["neutral_actions"],
+                    "prediction_scored_decisions_before_first_arrival": (
+                        summary["prediction_scored_decisions_before_first_arrival"]
+                    ),
                 })
 
     aggregate = []
@@ -558,6 +653,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             "partial_obs_radius": args.partial_obs_radius,
             "cycles": args.cycles,
             "relocate_goal_every": args.relocate_goal_every,
+            "frontier_fallback": bool(args.frontier_fallback),
         },
         "environment": _environment(),
         "rows": rows,
@@ -640,6 +736,8 @@ def _add_grid_options(parser: argparse.ArgumentParser) -> None:
                         help="scrambled permutes candidate predictions before scoring (null control)")
     parser.add_argument("--partial-obs-radius", type=int, default=None,
                         help="reveal nearby walls in a square and the goal by Manhattan distance")
+    parser.add_argument("--frontier-fallback", action="store_true",
+                        help="opt in to geometric frontier fallback for learned RBTA-limited cycles")
 
 
 def build_parser() -> argparse.ArgumentParser:

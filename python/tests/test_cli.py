@@ -37,7 +37,7 @@ def _result(tmp_path: Path, name: str = "r.json") -> dict:
 class TestRun:
     def test_run_writes_result_with_documented_schema(self, tmp_path: Path) -> None:
         result = _result(tmp_path)
-        assert result["schema"] == "phca.result.v4"
+        assert result["schema"] == "phca.result.v5"
         assert result["command"] == "run"
         assert result["config"]["env"] == "grid"
         assert result["config"]["cycles"] == 30

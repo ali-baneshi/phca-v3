@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("gymnasium")
+pytest.importorskip("mujoco")
 
 from phca.config import ContinuousSpace, DiscreteSpace
 from phca.core.cycle import CognitiveCycle

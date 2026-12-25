@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, Sequence
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence
 
 import numpy as np
 
@@ -125,6 +125,7 @@ class CognitiveCycle:
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
+        clock: Optional[Callable[[], float]] = None,
         seed: int = 0,
     ):
         self.sanitizer = sanitizer
@@ -147,6 +148,7 @@ class CognitiveCycle:
         self.observers: List[CycleObserver] = list(observers or ())
         self.interventions = interventions or InterventionConfig()
         self.trace_collector = trace_collector
+        self._clock = clock or time.perf_counter
 
         self.current_state: Optional[StateVector] = None
         self.current_goal: GoalVector = GoalVector(
@@ -264,7 +266,7 @@ class CognitiveCycle:
 
     def step(self) -> CycleMetrics:
         """Execute a single cognitive cycle."""
-        t_start = time.perf_counter()
+        t_start = self._clock()
         metrics = CycleMetrics(cycle_id=self.cycle_count)
 
         try:
@@ -280,7 +282,7 @@ class CognitiveCycle:
             hpm_spec = self._run_perception_cycle(metrics)
 
             # Phase B: Action selection + environment step
-            t_action = time.perf_counter()
+            t_action = self._clock()
             force_safe = (
                 self._rbta_skip_feedback
                 or self._asi_stale_safe_mode
@@ -316,18 +318,18 @@ class CognitiveCycle:
             else:
                 action = self._select_action()
             metrics.module_timings["action_selection"] = (
-                time.perf_counter() - t_action
+                self._clock() - t_action
             ) * 1000
 
             step_reward = 0.0
-            t_env = time.perf_counter()
+            t_env = self._clock()
             if self._is_continuous:
                 action_vec_step = np.asarray(action, dtype=np.float32)
                 obs, step_reward, terminal, info = self.env.step(action_vec_step)
             else:
                 obs, step_reward, terminal, info = self.env.step(action)
             self._last_step_reward = float(step_reward)
-            metrics.module_timings["env_step"] = (time.perf_counter() - t_env) * 1000
+            metrics.module_timings["env_step"] = (self._clock() - t_env) * 1000
 
             # Phase C: Learning and action tracking
             self._run_learning_phase(metrics, action, obs, info,
@@ -344,10 +346,10 @@ class CognitiveCycle:
                 self._at_goal_dwell = 0
 
             # Step 14: RBTA enforcement
-            t6 = time.perf_counter()
+            t6 = self._clock()
             # Compute total cycle latency BEFORE check_cycle so composition tree's CYCLE
             # leaf reads the correct total time (was being set AFTER check_cycle — P0-B fix)
-            metrics.latency_ms = (time.perf_counter() - t_start) * 1000
+            metrics.latency_ms = (self._clock() - t_start) * 1000
             self._collect_runtime_log(metrics)
             self.runtime_log["CYCLE"] = metrics.latency_ms / 1000.0
             # Compute composite bounds from HPM validator using actual module timings
@@ -373,7 +375,7 @@ class CognitiveCycle:
             for v in violations:
                 metrics.violations_by_type[v.bound_type] = metrics.violations_by_type.get(v.bound_type, 0) + 1
             self.last_violations = violations
-            metrics.module_timings["rbta"] = (time.perf_counter() - t6) * 1000
+            metrics.module_timings["rbta"] = (self._clock() - t6) * 1000
             self._rbta_carry_action = enforcer_action
             metrics.emergency_active = self._fallback_controller.active()
             metrics.emergency_entropy = self._fallback_controller.smoothed_entropy
@@ -381,7 +383,7 @@ class CognitiveCycle:
             # Step 15: publish only a completed-cycle snapshot. RBTA has already
             # consumed its pre-enforcement runtime above; UI/report latency and
             # resource logs include final bookkeeping.
-            metrics.latency_ms = (time.perf_counter() - t_start) * 1000
+            metrics.latency_ms = (self._clock() - t_start) * 1000
             self._collect_runtime_log(metrics)
             self.runtime_log["CYCLE"] = metrics.latency_ms / 1000.0
             metrics.drive_id = self.current_goal.drive_id if self.current_goal else 1
@@ -395,6 +397,8 @@ class CognitiveCycle:
                     action=metrics.action_taken,
                     reward=self._last_step_reward,
                     prediction_error=metrics.prediction_error,
+                    prediction_error_status=metrics.prediction_error_status,
+                    prediction_error_reason=metrics.prediction_error_reason,
                     prediction_confidence=metrics.prediction_confidence,
                     goal_drive=metrics.drive_id,
                     rbta_action=metrics.rbta_action,
@@ -427,10 +431,10 @@ class CognitiveCycle:
         Returns the ``hpm_spec`` dict for downstream RBTA enforcement.
         """
         # Step 0: ASI sanitization
-        t0 = time.perf_counter()
+        t0 = self._clock()
         raw_obs = self.env.get_observation()
         clean_state, status = self.sanitizer.sanitize(raw_obs)
-        metrics.module_timings["sanitize"] = (time.perf_counter() - t0) * 1000
+        metrics.module_timings["sanitize"] = (self._clock() - t0) * 1000
 
         if status == ASIStatus.SENSOR_FAILURE:
             self.sensor_failure_count += 1
@@ -457,11 +461,11 @@ class CognitiveCycle:
         # Grounding level flows through StateVector.grounding_level downstream
 
         # Step 1: State → M2 Working Memory
-        t1 = time.perf_counter()
+        t1 = self._clock()
         if self.current_state is not None and self.interventions.enable_m2:
             self.m2.write(self.current_state, salience=1.0)
             self.m1.write(self.current_state)
-        metrics.module_timings["memory_write"] = (time.perf_counter() - t1) * 1000
+        metrics.module_timings["memory_write"] = (self._clock() - t1) * 1000
 
         desync = (
             self.interventions.stage_order is not None
@@ -470,7 +474,7 @@ class CognitiveCycle:
 
         # ── Steps 2-4: Prediction phase ────────────────────────
         def _run_prediction_phase() -> None:
-            t2 = time.perf_counter()
+            t2 = self._clock()
             if self.current_state is not None and self.interventions.enable_prediction:
                 try:
                     predicted, confidence = self.engine.predict(
@@ -521,7 +525,7 @@ class CognitiveCycle:
                     timestamp=float(self.cycle_count),
                 )
                 metrics.prediction_confidence = 0.0
-            metrics.module_timings["prediction"] = (time.perf_counter() - t2) * 1000
+            metrics.module_timings["prediction"] = (self._clock() - t2) * 1000
 
         # ── Steps 8-13: Regulation phase ───────────────────────
         hpm_spec: Dict[str, Any] = {}
@@ -541,7 +545,7 @@ class CognitiveCycle:
                 metrics.module_timings["hpm"] = 0.0
                 return
 
-            t_mdim = time.perf_counter()
+            t_mdim = self._clock()
             error_volatility = self._compute_phi_criticality()
             self.last_error_volatility = error_volatility
             empowerment = self._estimate_empowerment()
@@ -571,7 +575,7 @@ class CognitiveCycle:
             if self._cycle_flops > 0:
                 energy_cost = max(0.01, min(1.0, self._cycle_flops / ENERGY_NORM_FLOPS))
             else:
-                energy_cost = max(0.01, min(1.0, (time.perf_counter() - t_mdim) * 2.0))
+                energy_cost = max(0.01, min(1.0, (self._clock() - t_mdim) * 2.0))
             model_entropy = self._epistemic_entropy()
 
             if self.interventions.enable_mdim:
@@ -601,17 +605,17 @@ class CognitiveCycle:
                     drive_id=1, target_state=None, tolerance=0.1,
                     creation_cycle=self.cycle_count, priority=1.0,
                 )
-            metrics.module_timings["mdim"] = (time.perf_counter() - t_mdim) * 1000
+            metrics.module_timings["mdim"] = (self._clock() - t_mdim) * 1000
 
-            t_cr = time.perf_counter()
+            t_cr = self._clock()
             if self.interventions.enable_apc:
                 T, _, _ = self.adaptive_controller.regulate(error_volatility)
                 self.mdim.temperature = T
-            metrics.module_timings["cr"] = (time.perf_counter() - t_cr) * 1000
+            metrics.module_timings["cr"] = (self._clock() - t_cr) * 1000
 
-            t_hpm = time.perf_counter()
+            t_hpm = self._clock()
             hpm_spec = self._build_hpm_spec()
-            metrics.module_timings["hpm"] = (time.perf_counter() - t_hpm) * 1000
+            metrics.module_timings["hpm"] = (self._clock() - t_hpm) * 1000
 
         if desync:
             _run_regulation_phase()
@@ -720,7 +724,7 @@ class CognitiveCycle:
             metrics.failure_events.append("invalid_prediction_output")
             _log(logger, "warning", "cycle.learning.invalid_prediction_output", error=str(exc))
             return
-        t3 = time.perf_counter()
+        t3 = self._clock()
         try:
             error = self.peu.compute_precision_weighted(
                 next_state, corrected_prediction, next_state.precision
@@ -749,10 +753,10 @@ class CognitiveCycle:
             float(metrics.prediction_confidence or 0.0),
             float(metrics.prediction_quality),
         ))
-        metrics.module_timings["peu"] = (time.perf_counter() - t3) * 1000
+        metrics.module_timings["peu"] = (self._clock() - t3) * 1000
 
         # LEARN: update G' with observed transition
-        t_glearn = time.perf_counter()
+        t_glearn = self._clock()
         if self.interventions.enable_gprime_learn:
             if not self._should_skip_gprime_learn(metrics):
                 try:
@@ -766,7 +770,7 @@ class CognitiveCycle:
                     _log(logger, "warning", "cycle.learning.update_rejected", error=str(exc))
                     return
                 self._update_phi_from_gradient()
-        metrics.module_timings["gprime_learn"] = (time.perf_counter() - t_glearn) * 1000
+        metrics.module_timings["gprime_learn"] = (self._clock() - t_glearn) * 1000
 
         self._last_prediction_error = metrics.prediction_error
 
@@ -774,6 +778,8 @@ class CognitiveCycle:
         metrics.prediction_error = None
         metrics.prediction_error_status = "missing"
         metrics.prediction_error_reason = reason
+        metrics.prediction_quality = 0.0
+        metrics.display_confidence = 0.0
 
     def _validated_transition_state(
         self, obs: np.ndarray,
@@ -1046,6 +1052,37 @@ class CognitiveCycle:
                 "selector_mode": "geometry_frontier",
             }, decision_reason="geometry_frontier")
             return action
+
+        if (
+            self.interventions.frontier_fallback
+            and not self.interventions.disable_blended_scorer
+            and self._rbta_action_candidate_limit == 1
+            and geo_action is None
+            and hasattr(self.env, "grid")
+            and hasattr(self.env, "agent_pos")
+        ):
+            frontier = self._find_frontier_cell()
+            scores = (
+                [1.0 - self._compute_distance_gain(index)
+                 for index in range(self.env.action_space_size)]
+                if frontier is not None else []
+            )
+            if scores:
+                action = int(np.argmax(scores))
+                self.last_candidate_scores = scores
+                self.last_action_rationale = self._finalize_action_rationale({
+                    "explored": True,
+                    "eps": 0.0,
+                    "goal_id": int(goal_id),
+                    "continuous": False,
+                    "best_score": max(scores),
+                    "k_candidates": len(scores),
+                    "chosen_idx": action,
+                    "task_lock": bool(self._task_lock),
+                    "selector_mode": "frontier_fallback",
+                    "fallback": "geometry_frontier",
+                }, decision_reason="rbta_frontier_fallback")
+                return action
 
         if (self._rbta_action_candidate_limit == 1
                 and (not self.interventions.disable_blended_scorer or geo_action is None)):
@@ -2098,6 +2135,7 @@ class CognitiveCycle:
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
+        clock: Optional[Callable[[], float]] = None,
     ) -> CognitiveCycle:
         """Build a fully-configured cognitive cycle for any EnvironmentProtocol.
 
@@ -2184,6 +2222,7 @@ class CognitiveCycle:
             interventions=iv,
             trace_collector=trace_collector,
             seed=seed,
+            clock=clock,
         )
         cycle._refresh_gprime_coverage()
         return cycle
@@ -2201,6 +2240,7 @@ class CognitiveCycle:
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
+        clock: Optional[Callable[[], float]] = None,
     ) -> CognitiveCycle:
         """Build a cognitive cycle for a MuJoCo physics environment.
 
@@ -2237,6 +2277,7 @@ class CognitiveCycle:
             observers=observers,
             interventions=interventions,
             trace_collector=trace_collector,
+            clock=clock,
         )
         cycle.rbta.update_bounds(
             "ENV",
@@ -2284,6 +2325,7 @@ class CognitiveCycle:
         observers: Optional[Sequence[CycleObserver]] = None,
         interventions: Optional[InterventionConfig] = None,
         trace_collector: Optional[TraceCollector] = None,
+        clock: Optional[Callable[[], float]] = None,
     ) -> CognitiveCycle:
         """Build a cognitive cycle for GridWorld.
 
@@ -2296,9 +2338,10 @@ class CognitiveCycle:
             state_dim: Override state dimensionality (default: auto from env).
             use_continuous: Retained for compatibility; the MLP supports both spaces.
             use_mlp: Must be True; the graph world model is archived.
-            obstacles: Wall positions. ``None`` preserves GridWorld's default
-                maze generation when ``maze=True``; ``[]`` explicitly requests
-                an empty obstacle set.
+            obstacles: Wall positions. With ``maze=True``, ``None`` preserves
+                GridWorld's maze generation; ``[]`` explicitly requests an
+                empty obstacle set. The non-maze builder keeps its historical
+                open-grid default when this is omitted.
             partial_obs_radius: If set, walls are remembered within a square
                 radius and the goal becomes known within Manhattan distance;
                 the local 3x3 view remains visible. None means full observability.
@@ -2309,7 +2352,9 @@ class CognitiveCycle:
         """
         env = GridWorld(
             size=size,
-            obstacles=obstacles,
+            obstacles=(
+                obstacles if obstacles is not None or maze else []
+            ),
             seed=seed,
             action_slip=action_slip,
             maze=maze,
@@ -2337,5 +2382,6 @@ class CognitiveCycle:
             observers=observers,
             interventions=interventions,
             trace_collector=trace_collector,
+            clock=clock,
         )
         return cycle

@@ -67,6 +67,7 @@ class InterventionConfig:
     # geometric planner when one exists.
     tie_policy: str = "defer"
     random_selector: bool = False
+    frontier_fallback: bool = False
 
     def __post_init__(self) -> None:
         if self.tie_policy not in TIE_POLICIES:
@@ -139,6 +140,7 @@ class InterventionConfig:
             rbta_energy_scale=float(d.get("rbta_energy_scale", 1.0)),
             tie_policy=d.get("tie_policy", "defer"),
             random_selector=bool(d.get("random_selector", False)),
+            frontier_fallback=bool(d.get("frontier_fallback", False)),
         )
         if causal_fair or not cfg.enable_prediction or cfg.minimal_cycle:
             cfg.apply_causal_fairness()
