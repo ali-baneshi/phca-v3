@@ -24,6 +24,11 @@ numbers live in [measurements](MEASUREMENTS.md).
   keeps its last valid observation and marks it stale. The first valid step
   refreshes that cache; learning needs two valid endpoints. A valid reset
   immediately supplies a fresh source. Invalid resets raise `ValueError`.
+- One `WorldModelMLP.learn()` call is the unit of recovery. A failed update,
+  including a later replay mini-batch, restores weights, momentum, replay,
+  sampling RNG and training diagnostics. Updates replace parameter arrays,
+  so rollback keeps old references and the overwritten replay slot rather
+  than copying all weights or replay data.
 - Resource enforcement fails closed for explicit invalid active measurements.
   Omitted dictionary keys remain omitted measurements, `None` bounds disable a
   check, and independent resource checks continue after an invalid reading.

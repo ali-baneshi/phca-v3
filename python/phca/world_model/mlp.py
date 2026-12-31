@@ -382,6 +382,8 @@ class WorldModelMLP:
 
         Both branches use the SAME learning rate (`lr * 0.5`) so the
         warm-up and steady-state update magnitudes cannot conflict.
+        A failed mini-batch rolls back the entire call. Gradient application
+        replaces arrays, so retaining their previous references is sufficient.
 
         Args:
             state_t: State at time t.
@@ -395,11 +397,14 @@ class WorldModelMLP:
             raise ValueError("learning error must be finite")
 
         # Redo forward pass with the actual action for immediate learning
-        self._last_input = x
         z1, z2, out = self._forward(x)
-        self._last_activations = (z1, z2, out)
         if not np.all(np.isfinite(out)):
             raise ValueError("world-model forward output contains non-finite values")
+
+        parameters = self.w1, self.b1, self.w2, self.b2, self.w3, self.b3
+        velocities = self._v.copy()
+        diagnostics = self._last_input_grad, self._last_output_sens, self.last_loss_components
+        rng_state = None
 
         # Store in replay buffer
         replay_len_before = len(self._replay_buffer)
@@ -422,12 +427,15 @@ class WorldModelMLP:
             if len(self._replay_buffer) < self.batch_size:
                 grad = self._backward(x, z1, z2, out, target, per_dim_weights=self._attention_weights)
                 self._apply_gradient(grad, lr=effective_lr)
+                self._last_input = x
+                self._last_activations = (z1, z2, out)
                 return
 
             # Steady state: replay-only. The current transition is in the
             # buffer and is learned only if sampled into a mini-batch.
             batch_size = self.batch_size
             n_steps = self.train_steps
+            rng_state = self.rng.get_state()
             for _ in range(n_steps):
                 indices = self.rng.randint(0, len(self._replay_buffer), size=batch_size)
                 X = np.stack([self._replay_buffer[i][0] for i in indices]).astype(np.float32)
@@ -439,7 +447,14 @@ class WorldModelMLP:
                     raise ValueError("world-model batch output contains non-finite values")
                 avg_grad = self._backward_batch(X, Z1, Z2, Out, T, per_dim_weights=self._attention_weights)
                 self._apply_gradient(avg_grad, lr=effective_lr)
+            self._last_input = x
+            self._last_activations = (z1, z2, out)
         except Exception:
+            self.w1, self.b1, self.w2, self.b2, self.w3, self.b3 = parameters
+            self._v.update(velocities)
+            self._last_input_grad, self._last_output_sens, self.last_loss_components = diagnostics
+            if rng_state is not None:
+                self.rng.set_state(rng_state)
             self._replay_idx = replay_idx_before
             if replay_len_before < self.replay_capacity:
                 del self._replay_buffer[replay_len_before:]
