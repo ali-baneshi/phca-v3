@@ -27,6 +27,7 @@ def test_default_world_model_is_mlp_and_learns() -> None:
 
     """
     cycle = CognitiveCycle.build_for_env(size=5, seed=0)
+    cycle.rbta.timing_independent = True
     assert type(cycle.gprime).__name__ == "WorldModelMLP"
     errors = [cycle.step().prediction_error for _ in range(120)]
     early = sum(errors[:10]) / 10
@@ -36,6 +37,7 @@ def test_default_world_model_is_mlp_and_learns() -> None:
 
 def test_default_gridworld_selector_is_pure_geometry() -> None:
     cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
+    cycle.rbta.timing_independent = True
     modes: Counter[str] = Counter()
     predict_during_select = {"n": 0}
     selecting = {"on": False}
@@ -69,6 +71,7 @@ def test_default_gridworld_selector_is_pure_geometry() -> None:
 
 def test_blended_opt_in_uses_prediction_scored_path() -> None:
     cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
+    cycle.rbta.timing_independent = True
     cycle.interventions = InterventionConfig(
         disable_blended_scorer=False,
     )
@@ -106,6 +109,7 @@ def test_blended_opt_in_uses_prediction_scored_path() -> None:
 def test_geometry_default_goal_rate_invariant_to_learning() -> None:
     def goal_frac(*, learn: bool) -> float:
         cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_mlp=True)
+        cycle.rbta.timing_independent = True
         cycle.interventions = InterventionConfig(
             enable_gprime_learn=learn,
         )

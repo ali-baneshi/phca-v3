@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from collections import Counter
 
+import pytest
+
 from phca.config import ResourceBounds
 from phca.core.cycle import CognitiveCycle
+from phca.evaluation.interventions import InterventionConfig
 from phca.regulation.rbta_enforcer import EnforcerAction, RBTAEnforcer
 
 
@@ -30,17 +33,50 @@ def test_geometry_selector_identity_is_independent_of_wall_clock() -> None:
     assert all(item.rbta_action == "CONTINUE" for item in cycle.metrics_history)
 
 
-def test_real_time_clock_overrun_is_deterministic_and_carries_forward() -> None:
-    clock = StepClock(step=0.060)
-    cycle = CognitiveCycle.build_for_env(size=5, seed=42, clock=clock)
-    cycle.rbta.update_bounds(
-        "ASI", ResourceBounds(B_time=0.001, B_mem=100_000, B_energy=10.0, entropy_floor=0.0)
+@pytest.mark.parametrize("timing_independent", [False, True])
+@pytest.mark.parametrize(("geometry", "mode"), [
+    (True, "pure_geometry_ablation"),
+    (False, "prediction_scored"),
+])
+def test_single_perception_overrun_and_recovery(
+    monkeypatch: pytest.MonkeyPatch, timing_independent: bool, geometry: bool, mode: str,
+) -> None:
+    clock = StepClock(step=0.0)
+    cycle = CognitiveCycle.build_for_env(
+        size=5, seed=42, clock=clock,
+        interventions=InterventionConfig(disable_blended_scorer=geometry),
     )
-    first = cycle.step()
-    second = cycle.step()
-    assert first.rbta_action in {"CONTINUE", "INTERRUPT", "TERMINATE"}
-    assert second.rbta_action in {"INTERRUPT", "TERMINATE"}
-    assert any(item.bound_type == "TIME" for item in cycle.last_violations)
+    cycle.rbta.timing_independent = timing_independent
+    sanitize = cycle.sanitizer.sanitize
+
+    def delayed_once(raw):
+        if cycle.cycle_count == 2:
+            clock.value += 0.060
+        return sanitize(raw)
+
+    monkeypatch.setattr(cycle.sanitizer, "sanitize", delayed_once)
+    results = []
+    for _ in range(5):
+        metrics = cycle.step()
+        results.append((metrics.rbta_action, cycle.last_action_rationale["selector_mode"],
+                        metrics.prediction_error_reason))
+        if metrics.cycle_id == 2:
+            assert metrics.module_timings["sanitize"] == pytest.approx(60.0)
+            assert metrics.violations_by_type == ({} if timing_independent else {"TIME": 1})
+        if results[-1][1] == "discrete_safe_mode":
+            assert metrics.action_taken == cycle.env.stay_action
+            assert metrics.prediction_error is None
+
+    normal = ("CONTINUE", mode, None)
+    if timing_independent:
+        assert results == [normal] * 5
+    else:
+        assert results == [
+            normal, normal,
+            ("TERMINATE", "discrete_safe_mode", "resource_feedback_skipped"),
+            ("CONTINUE", "discrete_safe_mode", "resource_feedback_skipped"),
+            normal,
+        ]
 
 
 def test_timing_independent_mode_omits_time_but_keeps_memory_checks() -> None:
