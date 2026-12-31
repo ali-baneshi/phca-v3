@@ -43,7 +43,10 @@ Status: current known limits; checked against the working tree on 2026-12-25.
   calculation, replay insertion, or predictor updates. Their prediction-error
   metric is explicitly missing with a reason; three consecutive invalid
   transitions enable a neutral-action safe mode until a valid transition
-  recovers the cycle.
+  recovers the cycle. With a cached Gymnasium observation, a rejected step
+  also removes the source for the next transition. That step reports
+  `stale_learning_state` if its target is valid. This costs one additional
+  measurement unless a reset supplies a fresh observation.
 - Invalid direct world-model inputs and non-finite model outputs raise an
   explicit error. Gradient updates are checked before commit so a rejected
   update cannot leave parameters or optimizer state partially changed.

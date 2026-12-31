@@ -18,6 +18,8 @@ from typing import Dict, List, Optional, Tuple
 import gymnasium as gym
 import numpy as np
 
+from phca.environments.protocol import validate_observation
+
 
 class MuJoCoSimpleEnv:
     """Minimal MuJoCo environment wrapper for the PHCA cognitive cycle.
@@ -127,8 +129,7 @@ class MuJoCoSimpleEnv:
         self._task_goal_threshold: float = 0.90
 
         # Initial reset populates the observation cache
-        obs, _ = self._env.reset(seed=seed)
-        self._last_obs = obs.astype(np.float32)
+        self.reset(seed=seed)
 
     # ── Public interface (EnvironmentProtocol + extras) ──────
 
@@ -155,8 +156,8 @@ class MuJoCoSimpleEnv:
     def get_observation(self) -> np.ndarray:
         """Public observation accessor (EnvironmentProtocol).
 
-        Returns the observation cached from the previous ``step()`` or
-        ``reset()`` without stepping the simulation.
+        Returns the last valid observation. After a rejected step,
+        ``observation_stale`` marks this cache as unsuitable for learning.
         Delegates to ``_get_observation()``.
         """
         return self._get_observation()
@@ -243,8 +244,8 @@ class MuJoCoSimpleEnv:
 
         Returns:
             (observation, reward, terminal, info) tuple compatible
-            with EnvironmentProtocol. Observation is cached for
-            subsequent _get_observation() calls.
+            with EnvironmentProtocol. Invalid observations are returned
+            unchanged for rejection by the cycle, never cached or scored.
         """
         if self._continuous_cfg is not None:
             continuous_action = np.asarray(action, dtype=np.float32)
@@ -254,21 +255,20 @@ class MuJoCoSimpleEnv:
             obs, reward, terminated, truncated, info = self._env.step(continuous_action)
         terminal = terminated or truncated
 
-        # MuJoCo uses np.float64 internally; cast to float32 for PHCA
-        obs = obs.astype(np.float32)
-
-        # NaN/Inf guard — replace any non-finite values with 0
-        if not np.all(np.isfinite(obs)):
-            obs = np.nan_to_num(obs, nan=0.0, posinf=10.0, neginf=-10.0)
-
-        # Cache for _get_observation()
+        info = dict(info)
+        values, reason = validate_observation(obs, self.get_state_dim())
+        self.observation_stale = values is None
+        if values is None:
+            info["observation_error"] = reason
+            info["goal_reached"] = False
+            return obs, float(reward), bool(terminal), info
+        obs = values
         self._last_obs = obs
 
         # Goal-reached: default False. Reacher uses tip→target distance.
         # Cosine vs get_goal_reference() is reserved for explicit task layouts
         # (forgetting benchmark) — default Reacher tip-zeroed refs are nearly
         # identical to obs and falsely report goal_reached on every step.
-        info = dict(info)
         info.setdefault("goal_reached", False)
         if self._task_goal_reference is not None:
             ref = self._task_goal_reference
@@ -301,9 +301,12 @@ class MuJoCoSimpleEnv:
         """
         with self._sim_lock:
             obs, info = self._env.reset(seed=seed or self._seed)
-        obs = obs.astype(np.float32)
-        self._last_obs = obs
-        return obs
+        values, reason = validate_observation(obs, self.get_state_dim())
+        self.observation_stale = values is None
+        if values is None:
+            raise ValueError(f"Invalid reset observation: {reason}")
+        self._last_obs = values
+        return values
 
     def get_state_dim(self) -> int:
         """Return the dimensionality of the MuJoCo observation vector."""
@@ -328,16 +331,13 @@ class MuJoCoSimpleEnv:
         """Get the last observation without stepping the simulation.
 
         Called by CognitiveCycle.step() Step 0 (ASI sanitisation)
-        *before* action selection and env.step(). Returns the
-        observation cached from the previous step() or reset().
+        *before* action selection and env.step(). Returns the most
+        recent valid observation, which may be marked stale.
 
         This implements a standard temporal-difference loop:
           predict(s_t) → select action → observe s_{t+1} → learn
         where s_t is the cached observation from the prior cycle.
         """
-        # After reset() or the previous step(), _last_obs holds the
-        # most recent observation. This is the "current state" for
-        # prediction before we act.
         return self._last_obs
 
     # ── Private helpers ──────────────────────────────────────

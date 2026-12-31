@@ -9,6 +9,25 @@ import numpy as np
 from phca.config import ActionSpace, ContinuousSpace, DiscreteSpace
 
 
+def validate_observation(obs: object, state_dim: int) -> tuple[np.ndarray | None, str | None]:
+    """Return an owned, finite float32 vector or the reason conversion failed."""
+    try:
+        raw = np.asarray(obs)
+    except (TypeError, ValueError, OverflowError):
+        return None, "unconvertible_observation"
+    if raw.shape != (state_dim,):
+        return None, "unexpected_observation_shape"
+    if raw.dtype.kind not in "biuf":
+        return None, "observation_conversion_failed"
+    if not np.all(np.isfinite(raw)):
+        return None, "nonfinite_observation"
+    with np.errstate(over="ignore", invalid="ignore"):
+        values = raw.astype(np.float32, copy=True)
+    if not np.all(np.isfinite(values)):
+        return None, "float32_overflow"
+    return values, None
+
+
 @runtime_checkable
 class EnvironmentProtocol(Protocol):
     """Required environment interface for the cognitive cycle."""

@@ -17,8 +17,13 @@ numbers live in [measurements](MEASUREMENTS.md).
   is not by itself a reason to remove it.
 - Invalid post-action transitions are rejected before PEU, replay, and model
   learning. Their prediction error is represented as missing with a reason;
-  repeated invalid transitions trigger a neutral-action safe mode. No NaN
-  imputation is performed.
+  repeated invalid transitions trigger a neutral-action safe mode. ASI may
+  reuse previous sensor values for control, never to invent a learning target.
+- Gymnasium steps with an invalid observation preserve reward and termination,
+  report `info["observation_error"]`, and cannot score a goal. The wrapper
+  keeps its last valid observation and marks it stale. The first valid step
+  refreshes that cache; learning needs two valid endpoints. A valid reset
+  immediately supplies a fresh source. Invalid resets raise `ValueError`.
 - Resource enforcement fails closed for explicit invalid active measurements.
   Omitted dictionary keys remain omitted measurements, `None` bounds disable a
   check, and independent resource checks continue after an invalid reading.

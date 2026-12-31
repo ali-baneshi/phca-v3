@@ -37,7 +37,7 @@ from phca.motivation.mdim import MDIM
 from phca.regulation.pid_controller import AdaptiveParameterController
 from phca.hpm.parser import HPMValidator
 from phca.environments.grid_world import GridWorld
-from phca.environments.protocol import EnvironmentProtocol, validate_environment
+from phca.environments.protocol import EnvironmentProtocol, validate_environment, validate_observation
 from phca.asi.adapter import GroundingAdapter
 from phca.evaluation.interventions import (
     DESYNC_STAGE_ORDER,
@@ -432,8 +432,10 @@ class CognitiveCycle:
         """
         # Step 0: ASI sanitization
         t0 = self._clock()
-        raw_obs = self.env.get_observation()
-        clean_state, status = self.sanitizer.sanitize(raw_obs)
+        if getattr(self.env, "observation_stale", False):
+            status = ASIStatus.SENSOR_FAILURE
+        else:
+            clean_state, status = self.sanitizer.sanitize(self.env.get_observation())
         metrics.module_timings["sanitize"] = (self._clock() - t0) * 1000
 
         if status == ASIStatus.SENSOR_FAILURE:
@@ -681,10 +683,6 @@ class CognitiveCycle:
         if action_rationale is not None:
             self.last_action_rationale = copy.deepcopy(action_rationale)
 
-        if learning_state is None:
-            self._mark_prediction_error_missing(metrics, "missing_learning_state")
-            return
-
         # Build action vector for learning
         if self._is_continuous:
             action_vec = action_vec_step
@@ -708,6 +706,13 @@ class CognitiveCycle:
 
         self._invalid_transition_count = 0
         self._post_action_safe_mode = False
+
+        if self.sensor_failure_count:
+            self._mark_prediction_error_missing(metrics, "stale_learning_state")
+            return
+        if learning_state is None:
+            self._mark_prediction_error_missing(metrics, "missing_learning_state")
+            return
 
         if effective_skip_feedback:
             self._mark_prediction_error_missing(metrics, "resource_feedback_skipped")
@@ -784,21 +789,9 @@ class CognitiveCycle:
     def _validated_transition_state(
         self, obs: np.ndarray,
     ) -> tuple[StateVector | None, str | None]:
-        try:
-            raw = np.asarray(obs)
-        except (TypeError, ValueError):
-            return None, "unconvertible_observation"
-        if raw.shape != (self.state_dim,):
-            return None, "unexpected_observation_shape"
-        try:
-            if not np.all(np.isfinite(raw)):
-                return None, "nonfinite_observation"
-            with np.errstate(over="ignore", invalid="ignore"):
-                values = np.asarray(raw, dtype=np.float32).copy()
-        except (TypeError, ValueError, OverflowError):
-            return None, "observation_conversion_failed"
-        if not np.all(np.isfinite(values)):
-            return None, "float32_overflow"
+        values, reason = validate_observation(obs, self.state_dim)
+        if values is None:
+            return None, reason
         return StateVector(
             values=values,
             precision=np.ones(self.state_dim, dtype=np.float32),
