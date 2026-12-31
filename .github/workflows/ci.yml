@@ -43,7 +43,7 @@ jobs:
       - run: |
           python -m pip install --upgrade pip
           make install-deps
-          ruff check python/ --no-cache
+          ruff check python/ scripts/ --no-cache
 
   test:
     runs-on: ubuntu-latest
@@ -85,7 +85,9 @@ jobs:
       - name: MuJoCo integration tests
         env:
           MUJOCO_GL: disabled
-        run: make test-mujoco
+        run: |
+          python -c "import gymnasium, mujoco"
+          make test-mujoco
       - name: Pendulum through the CLI
         env:
           MUJOCO_GL: disabled
@@ -102,11 +104,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: 'pip'
-      - name: Install core and Gymnasium only
+      - name: Install test tools and Gymnasium without MuJoCo
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[continuous]"
-      - name: Run Gymnasium-only Pendulum coverage
+          python -m pip install -e ".[dev,continuous]" "setuptools>=77"
+      - name: Exercise the suite without MuJoCo
         env:
           MUJOCO_GL: disabled
-        run: PYTHONPATH=python python -m pytest -q python/tests/test_pendulum_gymnasium.py
+        run: |
+          python -c "import gymnasium, importlib.util; assert importlib.util.find_spec('mujoco') is None"
+          PYTHONPATH=python python -m pytest -q -rs --timeout=60
