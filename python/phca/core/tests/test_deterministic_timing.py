@@ -5,7 +5,7 @@ from collections import Counter
 import pytest
 
 from phca.config import ResourceBounds
-from phca.core.cycle import CognitiveCycle
+from phca.core.cycle import ENERGY_NORM_FLOPS, CognitiveCycle
 from phca.evaluation.interventions import InterventionConfig
 from phca.regulation.rbta_enforcer import EnforcerAction, RBTAEnforcer
 
@@ -93,3 +93,21 @@ def test_timing_independent_mode_omits_time_but_keeps_memory_checks() -> None:
     )
     assert action == EnforcerAction.INTERRUPT
     assert {item.bound_type for item in violations} == {"MEM"}
+
+
+@pytest.mark.parametrize("clock_step", [0.0, 0.060])
+def test_minimal_cycle_enforces_operation_energy_on_both_clocks(
+    monkeypatch: pytest.MonkeyPatch, clock_step: float,
+) -> None:
+    cycle = CognitiveCycle.build_for_env(
+        size=5, seed=42, clock=StepClock(clock_step), interventions=InterventionConfig.minimal(),
+    )
+    cycle.rbta.timing_independent = True
+    monkeypatch.setattr(cycle, "_compute_cycle_flops", lambda: 2 * ENERGY_NORM_FLOPS)
+    cycle.rbta.update_bounds("G'", ResourceBounds(None, None, 0.25, None))
+    assert "ENERGY" not in cycle.step().violations_by_type
+    metrics = cycle.step()
+    assert metrics.rbta_action == "TERMINATE"
+    assert metrics.prediction_error_reason == "resource_feedback_skipped"
+    assert metrics.violations_by_type["ENERGY"] == 1
+    assert cycle.energy_log["G'"] == 2.0

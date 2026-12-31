@@ -534,6 +534,7 @@ class CognitiveCycle:
 
         def _run_regulation_phase() -> None:
             nonlocal hpm_spec
+            self._cycle_flops = self._compute_cycle_flops()
             if self.interventions.minimal_cycle:
                 self.current_goal = GoalVector(
                     drive_id=1, target_state=None, tolerance=0.1,
@@ -573,7 +574,6 @@ class CognitiveCycle:
             self._task_lock = env_goal_pos is not None
             if self.interventions.disable_task_lock:
                 self._task_lock = False
-            self._cycle_flops = self._compute_cycle_flops()
             if self._cycle_flops > 0:
                 energy_cost = max(0.01, min(1.0, self._cycle_flops / ENERGY_NORM_FLOPS))
             else:

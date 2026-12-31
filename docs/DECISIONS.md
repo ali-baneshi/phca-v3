@@ -41,7 +41,8 @@ numbers live in [measurements](MEASUREMENTS.md).
   produce a critical sensor violation with a missing measurement.
 - Warmup omits time and energy at every depth. Timing-independent control
   omits time and composite energy, retaining the separate operation-based
-  G' energy check after warmup. An active composite bound includes readings
+  G' energy check after warmup, including in minimal cycles that skip MDIM.
+  An active composite bound includes readings
   from unbounded descendants. Each dimension uses only supplied readings;
   empty subtrees incur no overhead. A bad leaf is reported once per resource,
   and an overflowing sum is reported at its source. Neither creates a
