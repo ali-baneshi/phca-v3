@@ -42,6 +42,67 @@ therefore support behavioral reproducibility under the stated controls, not a
 claim of bitwise reproducibility across Python, NumPy, BLAS, CPUs, or operating
 systems.
 
+## M5. 2026-12-31 observation integrity and dependency gates
+
+Local serial checks, clean `ac5203064ae7c64c6ca202d864b4a0db0ce4e014`,
+branch `codex/phca-v3-integrity-20261225`. These are test results, not a
+selector experiment or hosted CI run.
+
+| Environment | CPython 3.12.8 passed / skipped | CPython 3.11.14 passed / skipped |
+| --- | ---: | ---: |
+| Core + development tools | 408 / 15 | 408 / 15 |
+| Also Gymnasium 1.0.0 | 432 / 30 | 432 / 30 |
+| Also MuJoCo 3.2.7 | 462 / 0 | 462 / 0 |
+
+Core skips include whole modules at collection. With Gymnasium alone, only
+the InvertedPendulum and Reacher cases skipped. Each full gate passed the
+clean and working-tree wheel checks (42 entries, 36 modules each). Ruff and
+the fast gate passed in both core environments.
+
+Reproduction recipe (Bash, uv 0.9.18; use the matching interpreter paths
+if there are several builds). Tests loaded the checkout via `PYTHONPATH`.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONHASHSEED=0
+export MUJOCO_GL=disabled PYTHONPATH=python PYTHON=python
+for version in 3.12.8 3.11.14; do
+  runner=(uv run --no-project --isolated --python "$version"
+    --with numpy==1.26.4 --with pytest==8.4.2 --with pytest-mock==3.17.0
+    --with pytest-timeout==2.2.0 --with setuptools==84.2.1 --with ruff==0.2.0)
+  "${runner[@]}" ruff check python/ scripts/ --no-cache
+  "${runner[@]}" ./scripts/gate.sh --fast
+  "${runner[@]}" ./scripts/gate.sh
+  "${runner[@]}" --with gymnasium==1.0.0 ./scripts/gate.sh
+  "${runner[@]}" --with 'gymnasium[mujoco]==1.0.0' --with mujoco==3.2.7 ./scripts/gate.sh
+  "${runner[@]}" --with threadpoolctl==3.8.0 python -c 'import numpy as np; np.show_runtime()'
+done
+```
+
+Host: Linux 6.12.122-1-MANJARO x86_64, glibc 2.44, Intel i7-1260P.
+Python builds: `3.12.8 (main, Jan 30 2026, 09:01:21) [GCC 15.2.1 20251112]`
+and `3.11.14 (main, Dec 9 2025, 19:02:23) [Clang 21.1.4]`. Separate runtime
+probes reported OpenBLAS 0.3.23.dev (pthreads, Haswell, one thread), NumPy
+SSE/SSE2/SSE3 baseline, AVX2 and FMA3 available, AVX-512 absent.
+`OPENBLAS_CORETYPE` and `NPY_DISABLE_CPU_FEATURES` were unset.
+
+Failures observed before the fixes on the 3.12.8 setup:
+
+- At `e9c7687`, running the new Pendulum tests from `0f5e59a` with
+  `python -m pytest -q python/tests/test_pendulum_gymnasium.py` exposed seven
+  failures. A NaN injected below the wrapper became a finite learning target;
+  infinities and invalid terminal feedback were also learned, a short vector
+  scored a goal, strict float32 overflow raised, and an invalid reset succeeded.
+  The old test injected **after** conversion and could not detect the bypass.
+- Ruff 0.2.0 reported three E402 errors in the old Pendulum tests. The former
+  Gymnasium-only CI dependency set lacked pytest. With development tools
+  present, the Pendulum MPC test still skipped for missing MuJoCo.
+- At `c4cee2f`, injecting the 60 ms sanitizer delay from
+  `test_single_perception_overrun_and_recovery` into the original selector
+  tests produced 18/20 geometry and 8/10 prediction-scored decisions. The
+  overrun and the following cycle selected neutral actions. At `ac52030`,
+  both identity tests passed with the delay; separate clock tests assert
+  termination, carry-over and recovery under real-time enforcement.
+
 ## Package and checkout footprint
 
 On 2026-12-09, the active package comprised 36 Python files and 8,094 physical
