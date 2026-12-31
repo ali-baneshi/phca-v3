@@ -103,6 +103,57 @@ Failures observed before the fixes on the 3.12.8 setup:
   both identity tests passed with the delay; separate clock tests assert
   termination, carry-over and recovery under real-time enforcement.
 
+## M6. 2026-12-31 learning rollback and resource enforcement
+
+Started from clean `main` at `8e26e40c49cfc9d3a88c2b1fb433c0f4befc4c63`.
+Ran the M5 recipe serially on clean `b9c86a6511630909acfbc17f3964e6bf38dab4d9`
+on `codex/phca-p0-integrity-20261231`. The isolated environments resolved
+the same versions as M5. Both runtime probes again reported NumPy 1.26.4,
+OpenBLAS 0.3.23.dev, Haswell, one thread and the same SIMD features. The
+runner checked for the expected presence or absence of each optional package.
+
+| Full local gate | CPython 3.12.8 passed / skipped | CPython 3.11.14 passed / skipped |
+| --- | ---: | ---: |
+| Core + development tools | 463 / 15 | 463 / 15 |
+| Also Gymnasium 1.0.0 | 487 / 30 | 487 / 30 |
+| Also MuJoCo 3.2.7 | 517 / 0 | 517 / 0 |
+
+Both core environments passed Ruff and the fast gate. All six full gates
+validated both wheel exports (42 entries, 36 modules). The increase of 55
+passing tests per environment over M5 comprises 10 model, 43 resource and
+two clock cases. These are local regression checks, not selector results.
+The historical study artifact still matched the SHA-256 in RESULTS.md.
+
+Failures before each correction, using the 3.12.8 core environment and
+`python -m pytest -q` with the indicated test files:
+
+- `python/phca/world_model/tests/test_numerical_integrity.py`: three cases
+  failed before `96df945`. Restoring a replay slot alone left changes from
+  an aborted training call. The tests compare state and retry against an
+  uninterrupted control, including a full ring and a later batch failure.
+  Seven more cases failed before `476be57`: finite inputs could overflow
+  float32 loss or uncertainty reductions, clipping could hide bad gradients,
+  and valid wide values could overflow on storage. The corrected model
+  suite ran with runtime warnings treated as errors; eight golden tests passed.
+- `python/phca/regulation/tests/test_resource_integrity.py`: 25 failed and
+  three passed before `07a562b` (sensor counts, malformed readings and
+  caller-mutated bounds). With 15 additional cases, 13 failed and 30 passed
+  before `ce092f9`. Inactive nested checks could terminate control, missing
+  leaves incurred overhead and a sum of two `1e308` readings leaked infinity
+  into a violation. The corrected tests require strict JSON serialization.
+- `python/phca/core/tests/test_deterministic_timing.py -k minimal`: both
+  cases failed before `35f0dbb`. Minimal regulation skipped the operation
+  estimate. In a separate size-5, seed-42 probe with a 0.5 G' energy limit,
+  clocks advancing 0 or 60 ms per call yielded estimated energies 0.1 and
+  3.0 after warmup and different enforcement actions despite timing-independent
+  control. Both clocks then reported 1.9726336 and the same action.
+- The first 3.12.8 core gate at `35f0dbb` failed (462 passed, 15 skipped,
+  one failed); the matrix was stopped and restarted. The static contract
+  searched for literal local variable names in the first branch mentioning
+  PARALLEL. At `b9c86a6`, it checks the public enforcement result instead:
+  runtimes 1 and 2 give 2.002, energies 3 and 4 give 7.002, with both limits
+  exceeded and an interrupt. The separate HPM parser check remains active.
+
 ## Package and checkout footprint
 
 On 2026-12-09, the active package comprised 36 Python files and 8,094 physical
