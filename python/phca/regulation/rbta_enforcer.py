@@ -16,8 +16,6 @@ from enum import Enum, auto
 from numbers import Integral
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
-
 from phca.config import ConstraintViolation, ResourceBounds, resource_value
 
 
@@ -223,13 +221,6 @@ class RBTAEnforcer:
         return (violations, action)
 
     @staticmethod
-    def _is_finite_scalar(value: Any) -> bool:
-        try:
-            return bool(np.isfinite(float(value)))
-        except (TypeError, ValueError, OverflowError):
-            return False
-
-    @staticmethod
     def _invalid_measurement_violation(
         module_id: str, bound_type: str, allowed: Optional[float],
     ) -> ConstraintViolation:
@@ -278,128 +269,73 @@ class RBTAEnforcer:
         violations: List[ConstraintViolation],
         warmup: bool = False,
     ) -> None:
-        """Check composite resource bounds via HPM composition tree.
+        """Enforce time and estimated energy only when timing is active."""
+        if warmup or self.timing_independent:
+            return
+        self._evaluate_composite(tree, runtime_log, BoundType.TIME, violations)
+        self._evaluate_composite(tree, energy_log, BoundType.ENERGY, violations)
 
-        Implements v3.0 Theorem 2.1 (corrected SEQUENCE) and Theorem 3.1 (PARALLEL).
+    def _evaluate_composite(
+        self,
+        tree: Dict,
+        measurements: Dict[str, float],
+        kind: BoundType,
+        violations: List[ConstraintViolation],
+        *,
+        required: bool = False,
+    ) -> Tuple[Optional[float], bool]:
+        """Return (total, invalid); an omitted subtree has no total and no fault.
 
-        Recipe:
-            SEQUENCE:  B_time = sum(child_time) + τ_comp (τ_comp = 1ms)
-                       B_mem  = max(child_mem) + δ_shared (δ_shared = 1KB)
-            PARALLEL:  B_time = max(child_time) + τ_sync (τ_sync = 2ms)
-                       B_mem  = sum(child_mem) + δ_comm  (δ_comm = 2KB)
-
-        Args:
-            tree: Composition tree node with format:
-                {"type": "SEQUENCE" | "PARALLEL",
-                 "children": [module_id_str | nested_tree_dict, ...],
-                 "bounds": ResourceBounds (composite bound)}
-            runtime_log: Measured runtimes per module.
-            violations: Shared violation list (appended in-place).
+        A bounded ancestor needs the contributions of unbounded descendants.
+        An unbounded ancestor still visits independently bounded descendants.
         """
-        TAU_COMP = 0.001   # 1ms composition overhead
-        TAU_SYNC = 0.002   # 2ms synchronization overhead
-
         op = tree.get("type", "SEQUENCE")
         children = tree.get("children", [])
-        tree_bounds = tree.get("bounds")
+        if not children or op not in ("SEQUENCE", "PARALLEL"):
+            return None, False
 
-        if not children:
-            return
-
-        # Collect child runtimes and energies
-        child_times = []
-        child_energies = []
+        module_id = f"composite:{tree.get('id', op)}"
+        bound = self._composite_bound(
+            tree.get("bounds"), "B_time" if kind == BoundType.TIME else "B_energy",
+            module_id, kind.value, violations,
+        )
+        active = required or bound is not None
+        values = []
+        invalid = False
         for child in children:
             if isinstance(child, dict):
-                # Nested composition tree — recurse
-                self._check_composition_tree(
-                    child, runtime_log, energy_log, violations, warmup=warmup
+                value, child_invalid = self._evaluate_composite(
+                    child, measurements, kind, violations, required=active,
                 )
-                # For the parent check, compute the child's composite time and energy
-                child_times.append(self._compute_subtree_runtime(child, runtime_log))
-                child_energies.append(self._compute_subtree_energy(child, energy_log))
-            elif isinstance(child, str):
-                # Leaf module — look up runtime from runtime_log and
-                # energy from energy_log (GAP-001/GAP-004 fix: energy_log
-                # contains estimated Joules, runtime_log contains seconds).
-                child_times.append(self._composite_measurement(
-                    runtime_log, child, BoundType.TIME.value, violations,
-                ))
-                child_energies.append(self._composite_measurement(
-                    energy_log, child, BoundType.ENERGY.value, violations,
-                ))
+                invalid |= child_invalid
+                if active and value is not None:
+                    values.append(value)
+            elif active and isinstance(child, str) and child in measurements:
+                value = resource_value(measurements[child])
+                if value is not None:
+                    values.append(value)
+                    continue
+                invalid = True
+                if not any(
+                    fault.module_id == child and fault.bound_type == kind.value
+                    and fault.reason == "invalid_measurement" for fault in violations
+                ):
+                    violations.append(self._invalid_measurement_violation(child, kind.value, None))
 
-        if not child_times:
-            return
-
-        # Compute composite time and energy based on composition type
-        if op == "SEQUENCE":
-            total_time = sum(child_times) + TAU_COMP
-            total_energy = sum(child_energies) + 0.001  # ε_overhead = 1mJ
-        elif op == "PARALLEL":
-            # PARALLEL: sum for Energy (both threads consume concurrently),
-            #          max for Time (concurrent execution, worst-case dominates).
-            total_time = max(child_times) + TAU_SYNC
-            total_energy = sum(child_energies) + 0.002  # ε_comm = 2mJ
-        else:
-            # Unknown operator — skip check
-            return
-
-        # Check against composite bounds
-        if tree_bounds is not None:
-            # Time check
-            bound = self._composite_bound(
-                tree_bounds, "B_time", f"composite:{tree.get('id', op)}",
-                BoundType.TIME.value, violations,
-            )
-            if (
-                bound is not None
-                and not warmup
-                and not self.timing_independent
-                and total_time > bound
-            ):
-                violations.append(ConstraintViolation(
-                    module_id=f"composite:{tree.get('id', op)}",
-                    bound_type=BoundType.TIME.value,
-                    measured=total_time,
-                    allowed=bound,
-                ))
-            # Energy check (v3.0 §2.1.1 Def 3.6)
-            energy_bound = self._composite_bound(
-                tree_bounds, "B_energy", f"composite:{tree.get('id', op)}",
-                BoundType.ENERGY.value, violations,
-            )
-            if (
-                energy_bound is not None
-                and not warmup
-                and not self.timing_independent
-                and total_energy > energy_bound
-            ):
-                violations.append(ConstraintViolation(
-                    module_id=f"composite:{tree.get('id', op)}",
-                    bound_type=BoundType.ENERGY.value,
-                    measured=total_energy,
-                    allowed=energy_bound,
-                ))
-
-    @classmethod
-    def _composite_measurement(
-        cls,
-        measurements: Dict[str, float],
-        module_id: str,
-        bound_type: str,
-        violations: List[ConstraintViolation],
-    ) -> float:
-        """Read a composite leaf measurement without allowing NaN propagation."""
-        if module_id not in measurements:
-            return 0.0
-        value = measurements[module_id]
-        if not cls._is_finite_scalar(value):
-            violations.append(cls._invalid_measurement_violation(
-                module_id, bound_type, None,
+        if invalid or not values:
+            return None, invalid
+        overhead = 0.002 if op == "PARALLEL" else 0.001
+        aggregate = max if op == "PARALLEL" and kind == BoundType.TIME else sum
+        total = resource_value(aggregate(values) + overhead)
+        if total is None:
+            violations.append(self._invalid_measurement_violation(module_id, kind.value, bound))
+            return None, True
+        if bound is not None and total > bound:
+            violations.append(ConstraintViolation(
+                module_id=module_id, bound_type=kind.value, measured=total, allowed=bound,
             ))
-            return 0.0
-        return float(value)
+        return total, False
+
 
     @classmethod
     def _composite_bound(
@@ -421,11 +357,8 @@ class RBTAEnforcer:
             raw = tree_bounds
         if raw is None:
             return None
-        try:
-            value = float(raw)
-        except (TypeError, ValueError, OverflowError):
-            value = float("nan")
-        if not np.isfinite(value) or value <= 0.0:
+        value = resource_value(raw)
+        if value is None or value <= 0.0:
             violations.append(ConstraintViolation(
                 module_id=module_id,
                 bound_type=bound_type,
@@ -438,86 +371,16 @@ class RBTAEnforcer:
 
     def _compute_subtree_runtime(
         self, tree: Dict, runtime_log: Dict[str, float]
-    ) -> float:
-        """Compute the composite runtime of a composition subtree.
-
-        Recursive helper: mirrors the math in _check_composition_tree
-        without generating violations.
-        """
-        TAU_COMP = 0.001
-        TAU_SYNC = 0.002
-
-        op = tree.get("type", "SEQUENCE")
-        children = tree.get("children", [])
-
-        if not children:
-            return 0.0
-
-        child_times = []
-        for child in children:
-            if isinstance(child, dict):
-                child_times.append(self._compute_subtree_runtime(child, runtime_log))
-            elif isinstance(child, str):
-                child_times.append(self._finite_or_zero(runtime_log.get(child, 0.0)))
-
-        if not child_times:
-            return 0.0
-
-        if op == "SEQUENCE":
-            return sum(child_times) + TAU_COMP
-        elif op == "PARALLEL":
-            return max(child_times) + TAU_SYNC
-        else:
-            return sum(child_times)  # fallback
+    ) -> Optional[float]:
+        """SEQUENCE sums elapsed time; PARALLEL takes the maximum."""
+        return self._evaluate_composite(tree, runtime_log, BoundType.TIME, [], required=True)[0]
 
     def _compute_subtree_energy(
         self, tree: Dict, energy_log: Dict[str, float]
-    ) -> float:
-        """Compute the composite energy of a composition subtree.
+    ) -> Optional[float]:
+        """Both SEQUENCE and PARALLEL sum estimated Joules."""
+        return self._evaluate_composite(tree, energy_log, BoundType.ENERGY, [], required=True)[0]
 
-        Energy composition rules (v3.0 §2.1.1 Def 3.6):
-          SEQUENCE: B_energy = sum(child_energy) + ε_overhead
-          PARALLEL: B_energy = sum(child_energy) + ε_comm
-
-        Note: Energy values are read from energy_log (estimated Joules per
-        module), matching the key convention of _collect_runtime_log().
-        """
-        EPSILON_OVERHEAD = 0.001  # 1mJ
-        EPSILON_COMM = 0.002      # 2mJ
-
-        op = tree.get("type", "SEQUENCE")
-        children = tree.get("children", [])
-
-        if not children:
-            return 0.0
-
-        child_energies = []
-        for child in children:
-            if isinstance(child, dict):
-                child_energies.append(self._compute_subtree_energy(child, energy_log))
-            elif isinstance(child, str):
-                # Read energy from energy_log (proper log dict containing
-                # estimated Joules). Fix GAP-001/GAP-004: was reading from
-                # runtime_log with bare keys, getting seconds not Joules.
-                child_energies.append(self._finite_or_zero(energy_log.get(child, 0.0)))
-
-        if not child_energies:
-            return 0.0
-
-        if op == "SEQUENCE":
-            return sum(child_energies) + EPSILON_OVERHEAD
-        elif op == "PARALLEL":
-            return sum(child_energies) + EPSILON_COMM
-        else:
-            return sum(child_energies)  # fallback
-
-    @staticmethod
-    def _finite_or_zero(value: Any) -> float:
-        try:
-            numeric = float(value)
-        except (TypeError, ValueError, OverflowError):
-            return 0.0
-        return numeric if np.isfinite(numeric) else 0.0
 
     def update_bounds(self, module_id: str, bounds: ResourceBounds) -> None:
         """Update bounds for a module (e.g., when new modules are registered).

@@ -39,6 +39,13 @@ numbers live in [measurements](MEASUREMENTS.md).
   limit is a positive integer; a per-cycle override can be zero because ASI
   uses `sensor_dim // 3`. Invalid limits raise `ValueError`; invalid counts
   produce a critical sensor violation with a missing measurement.
+- Warmup omits time and energy at every depth. Timing-independent control
+  omits time and composite energy, retaining the separate operation-based
+  G' energy check after warmup. An active composite bound includes readings
+  from unbounded descendants. Each dimension uses only supplied readings;
+  empty subtrees incur no overhead. A bad leaf is reported once per resource,
+  and an overflowing sum is reported at its source. Neither creates a
+  numeric total for its ancestors. Sibling and other resource checks continue.
 
 ## 2026-12-02: explicit tie policy for the prediction-scored selector
 

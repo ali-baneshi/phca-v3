@@ -57,6 +57,9 @@ Status: current known limits; checked against the working tree on 2026-12-25.
   optional check. Missing measurements are omitted; explicit `None`, NaN,
   infinity, and other non-numeric active measurements create finite,
   fail-closed RBTA violations and continue checking independent resources.
+  Composite time and energy estimates cover only the submitted measurements;
+  callers must supply an explicit unavailable reading for a required value.
+  Memory and entropy are enforced per module, not as composite totals.
 - In MDIM-enabled library cycles, regulation uses the previous completed
   prediction error, with an explicit zero initialization on the first cycle.
   The CLI grid disables MDIM.
