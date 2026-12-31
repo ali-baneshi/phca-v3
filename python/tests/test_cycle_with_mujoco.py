@@ -7,15 +7,23 @@ that the cycle produces meaningful metrics.
 Cross-ref: docs/mujoco_integration_plan.md §5.2
 """
 
+from importlib.util import find_spec
+
 import numpy as np
 import pytest
 
-pytest.importorskip("gymnasium")
-pytest.importorskip("mujoco")
+if find_spec("gymnasium") is None:
+    pytest.skip("Gymnasium is not installed", allow_module_level=True)
+
+requires_mujoco = pytest.mark.skipif(
+    find_spec("mujoco") is None,
+    reason="MuJoCo is not installed",
+)
 
 from phca.core.cycle import CognitiveCycle
 
 
+@requires_mujoco
 def test_build_for_mujoco_cartpole():
     """build_for_mujoco creates a correctly-configured cycle for Cartpole."""
     cycle = CognitiveCycle.build_for_mujoco(
@@ -43,6 +51,7 @@ def test_build_for_mujoco_pendulum():
     assert isinstance(cycle.action_space, ContinuousSpace)
 
 
+@requires_mujoco
 def test_single_cycle_cartpole():
     """A single cognitive cycle completes without errors."""
     cycle = CognitiveCycle.build_for_mujoco(
@@ -57,6 +66,7 @@ def test_single_cycle_cartpole():
     assert metrics.action_name in ("PUSH_LEFT", "STAY", "PUSH_RIGHT")
 
 
+@requires_mujoco
 def test_multi_cycle_cartpole():
     """Run 10 cycles and verify all produce valid metrics."""
     cycle = CognitiveCycle.build_for_mujoco(
@@ -83,6 +93,7 @@ def test_multi_cycle_pendulum():
         assert np.isfinite(metrics.prediction_error)
 
 
+@requires_mujoco
 def test_run_method_cartpole():
     """cycle.run(n_cycles) completes and returns summary stats."""
     cycle = CognitiveCycle.build_for_mujoco(
@@ -96,6 +107,7 @@ def test_run_method_cartpole():
     assert len(summary["actions_taken"]) == 20
 
 
+@requires_mujoco
 def test_rbta_no_excessive_violations():
     """Cycle should not trigger excessive RBTA violations."""
     cycle = CognitiveCycle.build_for_mujoco(
@@ -109,6 +121,7 @@ def test_rbta_no_excessive_violations():
     assert total_violations < 10, f"Too many RBTA violations: {total_violations}"
 
 
+@requires_mujoco
 def test_goal_position_fallback():
     """_compute_distance_gain falls back to 0.5 for non-grid envs."""
     cycle = CognitiveCycle.build_for_mujoco(
@@ -122,6 +135,7 @@ def test_goal_position_fallback():
         assert gain == 0.5, f"Action {action_idx}: expected 0.5, got {gain}"
 
 
+@requires_mujoco
 def test_episode_reset_handling():
     """Cycle handles terminal states and resets correctly."""
     cycle = CognitiveCycle.build_for_mujoco(

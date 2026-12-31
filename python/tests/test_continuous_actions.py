@@ -7,14 +7,20 @@ Covers:
   - Reacher-v5 exposes a true ContinuousSpace (dim=2, [-1,1]) + fingertip-on-target
     goal ref (Phase 7 / A1 — extends continuous control to Reacher's 2D action space).
   - Cartpole stays discrete (regression guard for the discrete path).
-  - GridWorld stays discrete (regression guard for the canonical path).
 """
+
+from importlib.util import find_spec
 
 import numpy as np
 import pytest
 
-pytest.importorskip("gymnasium")
-pytest.importorskip("mujoco")
+if find_spec("gymnasium") is None:
+    pytest.skip("Gymnasium is not installed", allow_module_level=True)
+
+requires_mujoco = pytest.mark.skipif(
+    find_spec("mujoco") is None,
+    reason="MuJoCo is not installed",
+)
 
 from phca.config import ContinuousSpace, DiscreteSpace
 from phca.core.cycle import CognitiveCycle
@@ -98,6 +104,7 @@ def test_continuous_action_within_bounds():
     cycle.env.close()
 
 
+@requires_mujoco
 def test_reacher_action_space_continuous():
     """Reacher-v5 action space is ContinuousSpace([-1,1], dim=2) (Phase 7 / A1)."""
     env = MuJoCoSimpleEnv("Reacher-v5", seed=42)
@@ -110,6 +117,7 @@ def test_reacher_action_space_continuous():
     env.close()
 
 
+@requires_mujoco
 def test_reacher_get_goal_reference():
     """Reacher goal reference is the current obs with fingertip→target (last 2 dims) zeroed."""
     env = MuJoCoSimpleEnv("Reacher-v5", seed=42)
@@ -122,6 +130,7 @@ def test_reacher_get_goal_reference():
     env.close()
 
 
+@requires_mujoco
 def test_cycle_reacher_continuous_step_no_nan():
     """A Reacher continuous cycle steps without NaN and reports continuous action."""
     cycle = CognitiveCycle.build_for_mujoco("Reacher-v5", seed=42, use_mlp=True)
@@ -135,6 +144,7 @@ def test_cycle_reacher_continuous_step_no_nan():
     cycle.env.close()
 
 
+@requires_mujoco
 def test_reacher_terminate_neutral_action_shape():
     """CORE-A01: RBTA TERMINATE on Reacher steps with zeros (2,), not stay_action int."""
     from phca.config import ResourceBounds
@@ -156,6 +166,7 @@ def test_reacher_terminate_neutral_action_shape():
     cycle.env.close()
 
 
+@requires_mujoco
 def test_mujoco_neutral_action_continuous_vs_discrete():
     """Env.neutral_action is zeros for continuous, stay index for discrete."""
     reacher = MuJoCoSimpleEnv("Reacher-v5", seed=42)
@@ -168,6 +179,7 @@ def test_mujoco_neutral_action_continuous_vs_discrete():
     cart.close()
 
 
+@requires_mujoco
 def test_reacher_continuous_action_within_bounds():
     """The Reacher continuous selector returns a 2D action within [-1, 1]^2."""
     cycle = CognitiveCycle.build_for_mujoco("Reacher-v5", seed=42, use_mlp=True)
@@ -182,6 +194,7 @@ def test_reacher_continuous_action_within_bounds():
     cycle.env.close()
 
 
+@requires_mujoco
 def test_cartpole_still_discrete():
     """Cartpole stays on the 3-bin discrete path."""
     env = MuJoCoSimpleEnv("InvertedPendulum-v5", seed=42)
@@ -189,14 +202,3 @@ def test_cartpole_still_discrete():
     assert isinstance(sp, DiscreteSpace)
     assert sp.n == 3
     assert env.action_space_size == 3
-
-
-def test_discrete_gridworld_unchanged():
-    """GridWorld still uses the discrete int-action path (regression guard)."""
-    cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_continuous=True, use_mlp=True)
-    assert cycle._is_continuous is False
-    assert isinstance(cycle.action_space, DiscreteSpace)
-    m = cycle.step()
-    assert m.action_taken >= 0  # int action index, not -1
-    assert m.action_name in ("MOVE_N", "MOVE_S", "MOVE_E", "MOVE_W", "STAY")
-    assert np.isfinite(m.prediction_error)

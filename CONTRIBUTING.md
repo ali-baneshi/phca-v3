@@ -16,8 +16,10 @@ test, and builds wheels from a clean source export and a temporary copy of the
 working tree's Python, `build/`, and egg-info files. It plants a stale module
 in the copy's `build/`; neither build modifies local artifacts or copies local
 environment files. Both wheels must contain exactly the clean source modules
-outside `tests/`. Install `.[continuous]` to exercise Pendulum; `.[mujoco]`
-also exercises the optional MuJoCo environment tests.
+outside `tests/`. In separate environments, install `.[dev,continuous]` for
+Gymnasium and Pendulum or `.[dev,mujoco]` for InvertedPendulum and Reacher
+as well. Only skip optional tests when the required package is absent;
+import and construction failures in installed packages must fail the test.
 
 Write a failing behaviour test before changing behaviour. When behaviour
 changes on purpose, regenerate the golden runs with

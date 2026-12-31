@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
@@ -173,8 +174,8 @@ def test_pendulum_rejects_explicit_grid_options(flag: str, value: str) -> None:
     assert result.returncode == 2, result.stderr
 
 
+@pytest.mark.skipif(find_spec("gymnasium") is None, reason="Gymnasium is not installed")
 def test_pendulum_does_not_require_mujoco(tmp_path: Path) -> None:
-    pytest.importorskip("gymnasium")
     blocker = tmp_path / "mujoco"
     blocker.mkdir()
     (blocker / "__init__.py").write_text('raise ImportError("blocked")\n')

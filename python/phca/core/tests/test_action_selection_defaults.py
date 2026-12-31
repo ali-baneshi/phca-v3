@@ -2,15 +2,18 @@
 
 Default GridWorld must use pure geometry (D-156/D-161). Learning off must not
 change goal_rate under that default. Continuous MPC must consult G' during
-selection when MuJoCo is available.
+selection when Gymnasium is available.
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from importlib.util import find_spec
 
+import numpy as np
 import pytest
 
+from phca.config import DiscreteSpace
 from phca.core.cycle import CognitiveCycle
 from phca.evaluation.interventions import InterventionConfig
 
@@ -149,12 +152,23 @@ def test_asi_sensor_failure_enters_stale_safe_mode() -> None:
     assert cycle.last_action_rationale.get("decision_reason") == "asi_stale_safe"
 
 
-def test_continuous_mpc_consults_prediction_during_select() -> None:
-    pytest.importorskip("mujoco")
-    try:
-        cycle = CognitiveCycle.build_for_mujoco(env_name="Pendulum-v1", seed=0)
-    except Exception as exc:  # pragma: no cover - env packaging variance
-        pytest.skip(f"Pendulum-v1 unavailable: {exc}")
+def test_discrete_gridworld_unchanged() -> None:
+    """GridWorld retains its discrete action space without optional dependencies."""
+    cycle = CognitiveCycle.build_for_env(size=5, seed=42, use_continuous=True, use_mlp=True)
+    cycle.rbta.timing_independent = True
+    assert cycle._is_continuous is False
+    assert isinstance(cycle.action_space, DiscreteSpace)
+    metrics = cycle.step()
+    assert metrics.action_taken >= 0
+    assert metrics.action_name in ("MOVE_N", "MOVE_S", "MOVE_E", "MOVE_W", "STAY")
+    assert np.isfinite(metrics.prediction_error)
+
+
+@pytest.mark.skipif(find_spec("gymnasium") is None, reason="Gymnasium is not installed")
+def test_continuous_mpc_consults_prediction_during_select(request: pytest.FixtureRequest) -> None:
+    cycle = CognitiveCycle.build_for_mujoco(env_name="Pendulum-v1", seed=0)
+    request.addfinalizer(cycle.env.close)
+    cycle.rbta.timing_independent = True
 
     predict_during_select = {"n": 0}
     selecting = {"on": False}

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -432,8 +433,8 @@ class TestReplacedHarnessGuarantees:
         assert outputs[0] == outputs[1]
 
 
+@pytest.mark.skipif(find_spec("gymnasium") is None, reason="Gymnasium is not installed")
 def test_pendulum_summary_omits_grid_concepts() -> None:
-    pytest.importorskip("gymnasium")
     proc = _phca("run", "--env", "pendulum", "--cycles", "3", "--seed", "0")
     assert proc.returncode == 0, proc.stderr
     assert "env=pendulum" in proc.stdout
