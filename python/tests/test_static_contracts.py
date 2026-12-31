@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from phca.regulation.rbta_enforcer import EnforcerAction, RBTAEnforcer
+
 _REPO = Path(__file__).resolve().parents[2]
 _PHCA = _REPO / "python" / "phca"
 _SCRIPTS = _REPO / "scripts"
@@ -45,23 +47,20 @@ class TestEnergyComposition:
     """PARALLEL energy must be sum (not max) per v3.0 §2.1.1 Def 3.6 (D-142)."""
 
     def test_rbta_parallel_energy_is_sum(self):
-        src = (_PHCA / "regulation" / "rbta_enforcer.py").read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        parent_map: dict[ast.AST, ast.AST] = {}
-        for node in ast.walk(tree):
-            for child in ast.iter_child_nodes(node):
-                parent_map[child] = node
-        for node in ast.walk(tree):
-            if isinstance(node, ast.If):
-                test_str = ast.dump(node.test)
-                if "PARALLEL" in test_str:
-                    body_src = ast.get_source_segment(src, node) or ""
-                    assert "sum(child_energies)" in body_src, \
-                        "PARALLEL energy must use sum, not max"
-                    assert "max(child_times)" in body_src, \
-                        "PARALLEL time must use max"
-                    return
-        pytest.fail("PARALLEL branch not found in rbta_enforcer.py")
+        tree = {
+            "type": "PARALLEL", "children": ["A", "B"],
+            "bounds": {"B_time": 1.9, "B_energy": 5.0},
+        }
+        faults, action = RBTAEnforcer({}).check_cycle(
+            runtime_log={"A": 1.0, "B": 2.0}, memory_log={},
+            energy_log={"A": 3.0, "B": 4.0}, belief_entropies={},
+            sensor_failure_count=0, composition_tree=tree,
+        )
+        assert action == EnforcerAction.INTERRUPT
+        assert len(faults) == 2
+        assert {fault.bound_type: fault.measured for fault in faults} == pytest.approx({
+            "TIME": 2.002, "ENERGY": 7.002,
+        })
 
     def test_hpm_parser_parallel_energy_is_sum(self):
         src = (_PHCA / "hpm" / "parser.py").read_text(encoding="utf-8")
