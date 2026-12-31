@@ -7,6 +7,7 @@ dropout variance. Layer sizes depend on configuration.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -15,6 +16,40 @@ from phca.config import DEFAULT_MODULE_BOUNDS, ResourceBounds, StateVector
 
 
 _EPS = 1e-8
+
+
+@contextmanager
+def _checked_math():
+    """Report numerical faults through the model's ValueError boundary."""
+    with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
+        try:
+            yield
+        except FloatingPointError as exc:
+            raise ValueError(f"non-finite world-model calculation: {exc}") from exc
+
+
+def _half_mse(prediction: np.ndarray, target: np.ndarray) -> float:
+    """Keep normal rounding; widen before subtraction if the reduction overflows."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        loss = float(0.5 * np.mean((prediction - target) ** 2))
+    if not np.isfinite(loss):
+        residual = np.subtract(prediction, target, dtype=np.float64)
+        loss = float(0.5 * np.mean(residual ** 2))
+    if not np.isfinite(loss):
+        raise ValueError("non-finite world-model loss")
+    return loss
+
+
+def _check_forward(*layers: np.ndarray) -> None:
+    if not all(np.isfinite(layer).all() for layer in layers):
+        raise ValueError("world-model forward pass contains non-finite values")
+
+
+def _clip_gradients(gradients: tuple[np.ndarray, ...]) -> None:
+    for gradient in gradients:
+        if not np.isfinite(gradient).all():
+            raise ValueError("non-finite gradient before clipping")
+        np.clip(gradient, -1.0, 1.0, out=gradient)
 
 
 def estimate_mlp_memory_bytes(
@@ -285,6 +320,7 @@ class WorldModelMLP:
 
     # ── Public Interface (G'-compatible) ──────────────────────
 
+    @_checked_math()
     def predict(
         self, state: StateVector, action: np.ndarray
     ) -> Tuple[StateVector, float]:
@@ -310,15 +346,8 @@ class WorldModelMLP:
         mc_outs: List[np.ndarray] = []
         for _ in range(self.mc_samples):
             z1, z2, out = self._forward_mc(x)
-            if not np.all(np.isfinite(out)):
-                raise ValueError("world-model prediction contains non-finite values")
+            _check_forward(z1, z2, out)
             mc_outs.append(out)
-
-        mean_out = np.mean(mc_outs, axis=0).astype(np.float32)
-
-        # Cache last mean pass for backward compatibility
-        self._last_input = x
-        self._last_activations = (mean_out,)  # partial cache
 
         # Confidence (G-002 / D-080): purely epistemic via MC-Dropout variance.
         #   epistemic  = MC-Dropout variance across the *mc_samples*
@@ -332,20 +361,31 @@ class WorldModelMLP:
         #         "no change" and penalize correct movement predictions.
         # Per-dim MC variance. Mean over dims dilutes sparse high-uncertainty
         # axes on large GridWorld states (sd≈309); use p95 for epistemic conf.
-        per_dim_var = np.var(mc_outs, axis=0).astype(np.float32)
-        var_mean = float(np.mean(per_dim_var))
+        samples = np.stack(mc_outs)
+        try:
+            mean_out = samples.mean(axis=0)
+            per_dim_var = samples.var(axis=0)
+            var_mean = float(per_dim_var.mean())
+        except FloatingPointError:
+            mean_out = samples.mean(axis=0, dtype=np.float64).astype(np.float32)
+            per_dim_var = samples.var(axis=0, dtype=np.float64)
+            var_mean = float(per_dim_var.mean())
+        _check_forward(mean_out, per_dim_var)
         var_p95 = float(np.percentile(per_dim_var, 95)) if per_dim_var.size else var_mean
         # mutual information ≈ log(1 + var) clipped to [0, ~1.1]
         mutual_info = float(np.log1p(min(var_p95, 2.0)))
         mutual_info_mean = float(np.log1p(min(var_mean, 2.0)))
-        # Observability v4: cache per-dim std + mutual info (uncertainty portrait).
-        self._last_mc_per_dim_std = np.sqrt(per_dim_var).astype(np.float32)
-        self._last_mutual_info = mutual_info
-        self._last_mutual_info_mean = mutual_info_mean
+        std = np.sqrt(per_dim_var).astype(np.float32)
         # confidence = 1.0 - 0.5 * mutual_info  (pure epistemic, p95-based)
         confidence = float(np.clip(1.0 - 0.5 * mutual_info, 0.01, 1.0))
-        if not np.isfinite(confidence):
+        if not np.isfinite([confidence, mutual_info_mean, mutual_info]).all() or not np.isfinite(std).all():
             raise ValueError("world-model confidence is non-finite")
+
+        self._last_input = x
+        self._last_activations = (mean_out,)
+        self._last_mc_per_dim_std = std
+        self._last_mutual_info = mutual_info
+        self._last_mutual_info_mean = mutual_info_mean
 
         return (
             StateVector(
@@ -357,6 +397,7 @@ class WorldModelMLP:
             confidence,
         )
 
+    @_checked_math()
     def learn(
         self,
         state_t: StateVector,
@@ -398,8 +439,7 @@ class WorldModelMLP:
 
         # Redo forward pass with the actual action for immediate learning
         z1, z2, out = self._forward(x)
-        if not np.all(np.isfinite(out)):
-            raise ValueError("world-model forward output contains non-finite values")
+        _check_forward(z1, z2, out)
 
         parameters = self.w1, self.b1, self.w2, self.b2, self.w3, self.b3
         velocities = self._v.copy()
@@ -443,8 +483,7 @@ class WorldModelMLP:
                 if not np.all(np.isfinite(X)) or not np.all(np.isfinite(T)):
                     raise ValueError("replay batch contains non-finite values")
                 Z1, Z2, Out = self._forward_batch(X)
-                if not np.all(np.isfinite(Out)):
-                    raise ValueError("world-model batch output contains non-finite values")
+                _check_forward(Z1, Z2, Out)
                 avg_grad = self._backward_batch(X, Z1, Z2, Out, T, per_dim_weights=self._attention_weights)
                 self._apply_gradient(avg_grad, lr=effective_lr)
             self._last_input = x
@@ -584,7 +623,7 @@ class WorldModelMLP:
             mask = pos_target.max(axis=1) > 0.5
             if mask.any():
                 logits = Out[:, :pos_dim].astype(np.float32, copy=True)
-                logits[mask] -= logits[mask].max(axis=1, keepdims=True)
+                logits -= logits.max(axis=1, keepdims=True)
                 exp_l = np.exp(logits)
                 probs = exp_l / (exp_l.sum(axis=1, keepdims=True) + 1e-8)
                 ce_grad = probs.copy()
@@ -611,13 +650,12 @@ class WorldModelMLP:
         inv = 1.0 / float(B)
         grads = (grad_w1 * inv, grad_b1 * inv, grad_w2 * inv, grad_b2 * inv,
                  grad_w3 * inv, grad_b3 * inv)
-        for g in grads:
-            np.clip(g, -1.0, 1.0, out=g)
+        _clip_gradients(grads)
         grad_w1, grad_b1, grad_w2, grad_b2, grad_w3, grad_b3 = grads
 
         grad_norm = float(np.sqrt(sum(float(np.sum(g * g)) for g in grads)))
         self.last_loss_components = {
-            "weighted_mse": float(0.5 * np.mean((Out - T) ** 2)),
+            "weighted_mse": _half_mse(Out, T),
             "position_ce": self._position_cross_entropy(Out, T),
             "grad_norm": grad_norm,
         }
@@ -733,15 +771,15 @@ class WorldModelMLP:
         self._last_output_sens: np.ndarray = (d_z1_sens @ self.w1.T).astype(np.float32)
 
         # Gradient clipping
-        for g in (grad_w1, grad_b1, grad_w2, grad_b2, grad_w3, grad_b3):
-            np.clip(g, -1.0, 1.0, out=g)
+        _check_forward(self._last_input_grad, self._last_output_sens)
+        _clip_gradients((grad_w1, grad_b1, grad_w2, grad_b2, grad_w3, grad_b3))
 
         grad_norm = float(np.sqrt(sum(
             float(np.sum(g * g))
             for g in (grad_w1, grad_b1, grad_w2, grad_b2, grad_w3, grad_b3)
         )))
         self.last_loss_components = {
-            "weighted_mse": float(0.5 * np.mean((out - target) ** 2)),
+            "weighted_mse": _half_mse(out, target),
             "position_ce": self._position_cross_entropy(out, target),
             "grad_norm": grad_norm,
         }
@@ -772,7 +810,7 @@ class WorldModelMLP:
         Returns:
             Confidence in [0, 1].
         """
-        mse = 0.5 * float(np.mean((prediction - target) ** 2))
+        mse = _half_mse(prediction, target)
         return float(np.exp(-max(mse, 0.0)))
 
     def _position_cross_entropy(self, prediction: np.ndarray, target: np.ndarray) -> float:
@@ -831,12 +869,14 @@ class WorldModelMLP:
             gradient = np.asarray(grad[velocity_name], dtype=np.float32)
             if gradient.shape != getattr(self, parameter_name).shape or not np.all(np.isfinite(gradient)):
                 raise ValueError("gradient contains non-finite or mismatched values")
-            velocity = self._momentum * self._v[velocity_name] + lr * gradient
-            parameter = getattr(self, parameter_name) - velocity
+            velocity = (self._momentum * self._v[velocity_name] + lr * gradient).astype(
+                np.float32, copy=False,
+            )
+            parameter = (getattr(self, parameter_name) - velocity).astype(np.float32, copy=False)
             if not np.all(np.isfinite(velocity)) or not np.all(np.isfinite(parameter)):
                 raise ValueError("gradient update would make model state non-finite")
-            candidate_velocities[velocity_name] = velocity.astype(np.float32, copy=False)
-            candidate_parameters[parameter_name] = parameter.astype(np.float32, copy=False)
+            candidate_velocities[velocity_name] = velocity
+            candidate_parameters[parameter_name] = parameter
 
         for parameter_name, velocity_name in zip(parameter_names, velocity_names):
             setattr(self, parameter_name, candidate_parameters[parameter_name])
@@ -848,8 +888,7 @@ class WorldModelMLP:
         """
         x = np.concatenate([state.astype(np.float32), action.astype(np.float32)])
         _, _, out = self._forward(x)
-        mse = 0.5 * float(np.mean((out - target.astype(np.float32)) ** 2))
-        return float(np.exp(-max(mse, 0.0)))
+        return self._compute_confidence(out, target.astype(np.float32))
 
     def estimate_empowerment(self, state) -> float:
         """Estimate empowerment I(S'; A | S) via MC-Dropout (D-077).

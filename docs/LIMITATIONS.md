@@ -47,9 +47,12 @@ Status: current known limits; checked against the working tree on 2026-12-25.
   also removes the source for the next transition. That step reports
   `stale_learning_state` if its target is valid. This costs one additional
   measurement unless a reset supplies a fresh observation.
-- Invalid direct world-model inputs and non-finite model outputs raise an
-  explicit error. Gradient updates are checked before commit so a rejected
-  update cannot leave parameters or optimizer state partially changed.
+- Invalid direct world-model inputs and non-finite hidden activations or
+  gradients raise an explicit error before clipping can hide a fault. Loss
+  and dropout reductions retry in float64 on float32 overflow; weights,
+  momentum and predictions must still fit float32. Rejected predictions
+  retain the last valid uncertainty snapshot. A rejected training call
+  rolls back all its mini-batches, not the environment action.
 - `ResourceBounds` requires finite active thresholds. `None` disables an
   optional check. Missing measurements are omitted; explicit `None`, NaN,
   infinity, and other non-numeric active measurements create finite,
