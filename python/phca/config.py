@@ -12,6 +12,8 @@ from __future__ import annotations
 import numpy as np
 from dataclasses import dataclass
 from enum import Enum, auto
+from math import isfinite
+from numbers import Real
 from typing import Optional, Union
 
 
@@ -138,6 +140,17 @@ class StateVector:
 
 
 
+def resource_value(value: object) -> float | None:
+    """Normalize nonnegative real scalars; never coerce strings, flags or arrays."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return numeric if isfinite(numeric) and numeric >= 0 else None
+
+
 @dataclass
 class ResourceBounds:
     """
@@ -163,16 +176,11 @@ class ResourceBounds:
         ):
             if value is None:
                 continue
-            try:
-                numeric = float(value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"{name} must be finite or None, got {value!r}") from exc
-            if not np.isfinite(numeric):
-                raise ValueError(f"{name} must be finite or None, got {value}")
+            numeric = resource_value(value)
+            if numeric is None:
+                raise ValueError(f"{name} must be finite and {relation} or None")
             if relation == "positive" and numeric <= minimum:
                 raise ValueError(f"{name} must be positive, got {value}")
-            if relation == "non-negative" and numeric < minimum:
-                raise ValueError(f"{name} must be non-negative, got {value}")
             setattr(self, name, numeric)
 
 

@@ -32,6 +32,13 @@ numbers live in [measurements](MEASUREMENTS.md).
 - Resource enforcement fails closed for explicit invalid active measurements.
   Omitted dictionary keys remain omitted measurements, `None` bounds disable a
   check, and independent resource checks continue after an invalid reading.
+  Bounds and readings require finite real scalars (no strings or booleans);
+  negative readings are invalid. Registration copies and revalidates bounds.
+  Change them through `update_bounds()`, not by editing a previously supplied
+  object. Sensor counts are nonnegative integers. The configured failure
+  limit is a positive integer; a per-cycle override can be zero because ASI
+  uses `sensor_dim // 3`. Invalid limits raise `ValueError`; invalid counts
+  produce a critical sensor violation with a missing measurement.
 
 ## 2026-12-02: explicit tie policy for the prediction-scored selector
 

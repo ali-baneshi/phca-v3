@@ -11,12 +11,14 @@ Audit Decision O-1: Use Python for Phase 3.1 to eliminate FFI overhead.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from enum import Enum, auto
+from numbers import Integral
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from phca.config import ConstraintViolation, ResourceBounds
+from phca.config import ConstraintViolation, ResourceBounds, resource_value
 
 
 class BoundType(Enum):
@@ -68,7 +70,9 @@ class RBTAEnforcer:
             module_bounds: Mapping from module_id (e.g., "ASI", "G'") to
                 ResourceBounds for that module.
         """
-        self._bounds = dict(module_bounds)
+        self._bounds: Dict[str, ResourceBounds] = {}
+        for module_id, bounds in module_bounds.items():
+            self.update_bounds(module_id, bounds)
         self._asi_failure_limit: int = 5  # default from v3.0 Patch B
         self.timing_independent = False
 
@@ -78,9 +82,13 @@ class RBTAEnforcer:
 
     @asi_failure_limit.setter
     def asi_failure_limit(self, value: int) -> None:
-        if value <= 0:
-            raise ValueError(f"asi_failure_limit must be positive, got {value}")
-        self._asi_failure_limit = value
+        if not self._valid_count(value) or value == 0:
+            raise ValueError("asi_failure_limit must be positive and integral")
+        self._asi_failure_limit = int(value)
+
+    @staticmethod
+    def _valid_count(value: object) -> bool:
+        return isinstance(value, Integral) and resource_value(value) is not None
 
     def check_cycle(
         self,
@@ -97,12 +105,13 @@ class RBTAEnforcer:
 
         Args:
             runtime_log: Measured runtime (seconds) per module_id.
-                Missing module_id means 0.0 (not a violation).
+                A missing module_id omits that measurement.
             memory_log: Measured memory (bytes) per module_id.
             energy_log: Measured energy (estimated Joules) per module_id.
             belief_entropies: Current belief entropy H(beliefs) per module_id.
             sensor_failure_count: Number of consecutive ASI sensor failures.
-            asi_failure_limit: ASI failure limit override (default: self.asi_failure_limit).
+            asi_failure_limit: Nonnegative integer override, including zero for
+                small sensor arrays. None selects the positive configured default.
             composition_tree: HPM composition tree for SEQUENCE/PARALLEL checks.
                 Phase 3.1: None (deferred to Phase 3.2).
             warmup: Skip TIME and ENERGY bounds for the first cycle. Lazy
@@ -118,6 +127,8 @@ class RBTAEnforcer:
         """
         violations: List[ConstraintViolation] = []
         limit = asi_failure_limit if asi_failure_limit is not None else self._asi_failure_limit
+        if not self._valid_count(limit):
+            raise ValueError("asi_failure_limit override must be a non-negative integer")
 
         for module_id, bounds in self._bounds.items():
             # Missing keys are intentionally omitted measurements. Explicit None,
@@ -128,8 +139,8 @@ class RBTAEnforcer:
                 and not self.timing_independent
                 and module_id in runtime_log
             ):
-                runtime = runtime_log[module_id]
-                if not self._is_finite_scalar(runtime):
+                runtime = resource_value(runtime_log[module_id])
+                if runtime is None:
                     violations.append(self._invalid_measurement_violation(
                         module_id, BoundType.TIME.value, bounds.B_time,
                     ))
@@ -142,8 +153,8 @@ class RBTAEnforcer:
                     ))
 
             if bounds.B_mem is not None and module_id in memory_log:
-                memory = memory_log[module_id]
-                if not self._is_finite_scalar(memory):
+                memory = resource_value(memory_log[module_id])
+                if memory is None:
                     violations.append(self._invalid_measurement_violation(
                         module_id, BoundType.MEMORY.value, bounds.B_mem,
                     ))
@@ -161,8 +172,8 @@ class RBTAEnforcer:
                 and (not self.timing_independent or module_id == "G'")
             )
             if energy_active and module_id in energy_log:
-                energy = energy_log[module_id]
-                if not self._is_finite_scalar(energy):
+                energy = resource_value(energy_log[module_id])
+                if energy is None:
                     violations.append(self._invalid_measurement_violation(
                         module_id, BoundType.ENERGY.value, bounds.B_energy,
                     ))
@@ -175,8 +186,8 @@ class RBTAEnforcer:
                     ))
 
             if bounds.entropy_floor is not None and module_id in belief_entropies:
-                entropy = belief_entropies[module_id]
-                if not self._is_finite_scalar(entropy):
+                entropy = resource_value(belief_entropies[module_id])
+                if entropy is None:
                     violations.append(self._invalid_measurement_violation(
                         module_id, BoundType.ENTROPY_FLOOR.value, bounds.entropy_floor,
                     ))
@@ -189,7 +200,11 @@ class RBTAEnforcer:
                     ))
 
         # Check ASI sensor failure limit (v3.0 Patch B)
-        if sensor_failure_count > limit:
+        if not self._valid_count(sensor_failure_count):
+            violations.append(self._invalid_measurement_violation(
+                "ASI", BoundType.SENSOR_FAILURE.value, float(limit),
+            ))
+        elif sensor_failure_count > limit:
             violations.append(ConstraintViolation(
                 module_id="ASI",
                 bound_type=BoundType.SENSOR_FAILURE.value,
@@ -511,7 +526,9 @@ class RBTAEnforcer:
             module_id: Module identifier (e.g., "ASI", "G'").
             bounds: New resource bounds for this module.
         """
-        self._bounds[module_id] = bounds
+        if not isinstance(bounds, ResourceBounds):
+            raise TypeError("bounds must be ResourceBounds")
+        self._bounds[module_id] = replace(bounds)
 
     # ── Observability v4: additive public read of the bound envelope ──
 
